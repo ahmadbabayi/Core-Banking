@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict SaZUhmRHzCmMWJJdSpQjwVPQWF1rQ08G6JhQ4U5we4LsjoKliFgH9cGDpHnIOXT
+\restrict 9lKRQkP9j2C0VgX3MgUgaoN1cGg30d3NgqksBlx75x3niUgINXONQFmctddnVua
 
 -- Dumped from database version 15.20 (Debian 15.20-0+deb12u1)
 -- Dumped by pg_dump version 15.20 (Debian 15.20-0+deb12u1)
@@ -223,6 +223,253 @@ CREATE FUNCTION public.protect_account_hold() RETURNS trigger
 BEGIN
     RAISE EXCEPTION 'ACCOUNT_HOLD_IS_IMMUTABLE'
         USING ERRCODE = '23514';
+END;
+$$;
+
+
+--
+-- Name: trg_aog_guard(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.trg_aog_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    act_product_id BIGINT;
+    act_status     VARCHAR(20);
+    act_from       TIMESTAMPTZ;
+    act_to         TIMESTAMPTZ;
+    acc_product_id BIGINT;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'grant rows are immutable';
+    END IF;
+
+    IF NEW.limit_amount IS NULL
+       OR NEW.limit_amount < 0
+       OR NEW.limit_amount IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric)
+       OR NEW.limit_amount <> round(NEW.limit_amount, 8) THEN
+        RAISE EXCEPTION 'invalid overdraft grant limit';
+    END IF;
+
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.state <> 'ACTIVE'
+           OR NEW.superseded_at IS NOT NULL
+           OR NEW.superseded_by IS NOT NULL
+           OR NEW.supersede_reason IS NOT NULL
+           OR NEW.revoked_at IS NOT NULL
+           OR NEW.revoked_by IS NOT NULL
+           OR NEW.revoke_reason IS NOT NULL THEN
+            RAISE EXCEPTION 'a new grant must be ACTIVE without transition fields';
+        END IF;
+        IF NEW.effective_from <> NEW.created_at THEN
+            RAISE EXCEPTION 'grant must start immediately at its writer timestamp';
+        END IF;
+        IF NEW.created_at > statement_timestamp() THEN
+            RAISE EXCEPTION 'created_at cannot be future-dated';
+        END IF;
+
+        SELECT product_id, status, effective_from, effective_to
+          INTO act_product_id, act_status, act_from, act_to
+          FROM public.product_overdraft_activation
+         WHERE id = NEW.activation_id;
+
+        SELECT product_id
+          INTO acc_product_id
+          FROM public.account
+         WHERE id = NEW.account_id;
+
+        IF act_product_id IS DISTINCT FROM acc_product_id THEN
+            RAISE EXCEPTION 'grant activation does not belong to the account product';
+        END IF;
+        IF act_status <> 'ACTIVE' THEN
+            RAISE EXCEPTION 'cannot grant against a non-active activation';
+        END IF;
+        IF NEW.effective_from < act_from THEN
+            RAISE EXCEPTION 'grant starts before the activation period';
+        END IF;
+        IF act_to IS NOT NULL
+           AND (NEW.effective_to IS NULL OR NEW.effective_to > act_to) THEN
+            RAISE EXCEPTION 'grant extends beyond the activation period';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    -- UPDATE: limit, identity, period and audit fields are immutable.
+    IF NEW.id <> OLD.id
+       OR NEW.account_id <> OLD.account_id
+       OR NEW.activation_id <> OLD.activation_id
+       OR NEW.limit_amount <> OLD.limit_amount
+       OR NEW.effective_from <> OLD.effective_from
+       OR NEW.effective_to IS DISTINCT FROM OLD.effective_to
+       OR NEW.created_at <> OLD.created_at
+       OR NEW.created_by <> OLD.created_by
+       OR NEW.change_reason <> OLD.change_reason THEN
+        RAISE EXCEPTION 'historical grant limit, identity, period and audit fields are immutable';
+    END IF;
+    IF OLD.state <> 'ACTIVE' THEN
+        RAISE EXCEPTION 'historical grant is terminal';
+    END IF;
+
+    IF NEW.state = 'SUPERSEDED' THEN
+        IF NEW.superseded_at IS NULL
+           OR NEW.superseded_by IS NULL OR btrim(NEW.superseded_by) = ''
+           OR NEW.supersede_reason IS NULL OR btrim(NEW.supersede_reason) = '' THEN
+            RAISE EXCEPTION 'supersession requires actor and reason';
+        END IF;
+        IF NEW.superseded_at < OLD.created_at
+           OR NEW.superseded_at > statement_timestamp() THEN
+            RAISE EXCEPTION 'supersession cannot precede creation or be future-dated';
+        END IF;
+    ELSIF NEW.state = 'REVOKED' THEN
+        IF NEW.revoked_at IS NULL
+           OR NEW.revoked_by IS NULL OR btrim(NEW.revoked_by) = ''
+           OR NEW.revoke_reason IS NULL OR btrim(NEW.revoke_reason) = '' THEN
+            RAISE EXCEPTION 'revocation requires actor and reason';
+        END IF;
+        IF NEW.revoked_at < OLD.created_at
+           OR NEW.revoked_at > statement_timestamp() THEN
+            RAISE EXCEPTION 'revocation cannot precede creation or be future-dated';
+        END IF;
+    ELSE
+        RAISE EXCEPTION 'an update must supersede or revoke the grant';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: trg_poa_guard(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.trg_poa_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'activation rows are immutable';
+    END IF;
+
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status <> 'ACTIVE'
+           OR NEW.revoked_at IS NOT NULL
+           OR NEW.revoked_by IS NOT NULL
+           OR NEW.revoke_reason IS NOT NULL THEN
+            RAISE EXCEPTION 'activation must be inserted ACTIVE without revocation fields';
+        END IF;
+        IF NEW.effective_from <> NEW.created_at THEN
+            RAISE EXCEPTION 'activation must start immediately at its writer timestamp';
+        END IF;
+        IF NEW.created_at > statement_timestamp() THEN
+            RAISE EXCEPTION 'created_at cannot be future-dated';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    -- UPDATE: identity, period and creation audit are immutable,
+    -- including the original scheduled expiry.
+    IF NEW.id <> OLD.id
+       OR NEW.product_id <> OLD.product_id
+       OR NEW.effective_from <> OLD.effective_from
+       OR NEW.effective_to IS DISTINCT FROM OLD.effective_to
+       OR NEW.created_at <> OLD.created_at
+       OR NEW.created_by <> OLD.created_by THEN
+        RAISE EXCEPTION 'activation identity, period and creation audit fields are immutable';
+    END IF;
+
+    IF OLD.status = 'REVOKED' THEN
+        RAISE EXCEPTION 'revocation is terminal for this activation id';
+    END IF;
+    IF NEW.status <> 'REVOKED' THEN
+        RAISE EXCEPTION 'the only permitted transition is ACTIVE to REVOKED';
+    END IF;
+    IF NEW.revoked_at IS NULL
+       OR NEW.revoked_by IS NULL OR btrim(NEW.revoked_by) = ''
+       OR NEW.revoke_reason IS NULL OR btrim(NEW.revoke_reason) = '' THEN
+        RAISE EXCEPTION 'revocation requires revoked_at, revoked_by and revoke_reason';
+    END IF;
+    IF NEW.revoked_at < OLD.created_at
+       OR NEW.revoked_at > statement_timestamp() THEN
+        RAISE EXCEPTION 'revocation cannot precede creation or be future-dated';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: trg_pop_guard(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.trg_pop_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'policy versions are immutable';
+    END IF;
+
+    IF NEW.limit_amount IS NULL
+       OR NEW.limit_amount < 0
+       OR NEW.limit_amount IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric)
+       OR NEW.limit_amount <> round(NEW.limit_amount, 8) THEN
+        RAISE EXCEPTION 'invalid overdraft limit';
+    END IF;
+
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.superseded_at IS NOT NULL
+           OR NEW.superseded_by IS NOT NULL
+           OR NEW.supersede_reason IS NOT NULL THEN
+            RAISE EXCEPTION 'a new policy version must be current';
+        END IF;
+        IF NEW.created_at > statement_timestamp() THEN
+            RAISE EXCEPTION 'created_at cannot be future-dated';
+        END IF;
+        IF NOT EXISTS (
+            SELECT 1
+              FROM public.product_overdraft_activation
+             WHERE id = NEW.activation_id
+               AND status = 'ACTIVE') THEN
+            RAISE EXCEPTION 'cannot set a current cap on a non-active activation';
+        END IF;
+        -- A row can still be marked ACTIVE after its scheduled expiry. A new
+        -- current cap is rejected when the activation had already expired at
+        -- the cap's writer timestamp; effective_to == created_at counts as
+        -- expired. This mirrors the service-level editCap guard.
+        IF EXISTS (
+            SELECT 1
+              FROM public.product_overdraft_activation
+             WHERE id = NEW.activation_id
+               AND effective_to IS NOT NULL
+               AND effective_to <= NEW.created_at) THEN
+            RAISE EXCEPTION 'cannot set a current cap on a naturally expired activation';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    -- UPDATE: only supersession, and every historical field is immutable.
+    IF NEW.id <> OLD.id
+       OR NEW.activation_id <> OLD.activation_id
+       OR NEW.limit_amount <> OLD.limit_amount
+       OR NEW.created_at <> OLD.created_at
+       OR NEW.created_by <> OLD.created_by
+       OR NEW.change_reason <> OLD.change_reason THEN
+        RAISE EXCEPTION 'historical policy limit, identity and audit fields are immutable';
+    END IF;
+    IF OLD.superseded_at IS NOT NULL THEN
+        RAISE EXCEPTION 'superseded policy version is terminal';
+    END IF;
+    IF NEW.superseded_at IS NULL
+       OR NEW.superseded_by IS NULL OR btrim(NEW.superseded_by) = ''
+       OR NEW.supersede_reason IS NULL OR btrim(NEW.supersede_reason) = '' THEN
+        RAISE EXCEPTION 'the only permitted update is supersession with actor and reason';
+    END IF;
+    IF NEW.superseded_at < OLD.created_at
+       OR NEW.superseded_at > statement_timestamp() THEN
+        RAISE EXCEPTION 'supersession cannot precede creation or be future-dated';
+    END IF;
+    RETURN NEW;
 END;
 $$;
 
@@ -895,6 +1142,53 @@ ALTER TABLE public.account_mandate_rule ALTER COLUMN id ADD GENERATED BY DEFAULT
 
 
 --
+-- Name: account_overdraft_grant; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.account_overdraft_grant (
+    id bigint NOT NULL,
+    account_id bigint NOT NULL,
+    activation_id bigint NOT NULL,
+    limit_amount numeric NOT NULL,
+    state character varying(20) DEFAULT 'ACTIVE'::character varying NOT NULL,
+    effective_from timestamp with time zone NOT NULL,
+    effective_to timestamp with time zone,
+    created_at timestamp with time zone NOT NULL,
+    created_by character varying(100) NOT NULL,
+    change_reason character varying(200) NOT NULL,
+    superseded_at timestamp with time zone,
+    superseded_by character varying(100),
+    supersede_reason character varying(200),
+    revoked_at timestamp with time zone,
+    revoked_by character varying(100),
+    revoke_reason character varying(200),
+    CONSTRAINT ck_aog_change_reason CHECK ((btrim((change_reason)::text) <> ''::text)),
+    CONSTRAINT ck_aog_created_by CHECK ((btrim((created_by)::text) <> ''::text)),
+    CONSTRAINT ck_aog_dates CHECK (((effective_to IS NULL) OR (effective_to > effective_from))),
+    CONSTRAINT ck_aog_immediate_start CHECK ((effective_from = created_at)),
+    CONSTRAINT ck_aog_limit_finite CHECK ((limit_amount <> ALL (ARRAY['NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric]))),
+    CONSTRAINT ck_aog_limit_nonnegative CHECK ((limit_amount >= (0)::numeric)),
+    CONSTRAINT ck_aog_limit_scale CHECK ((limit_amount = round(limit_amount, 8))),
+    CONSTRAINT ck_aog_state CHECK (((state)::text = ANY ((ARRAY['ACTIVE'::character varying, 'SUPERSEDED'::character varying, 'REVOKED'::character varying])::text[]))),
+    CONSTRAINT ck_aog_state_shape CHECK (((((state)::text = 'ACTIVE'::text) AND (superseded_at IS NULL) AND (superseded_by IS NULL) AND (supersede_reason IS NULL) AND (revoked_at IS NULL) AND (revoked_by IS NULL) AND (revoke_reason IS NULL)) OR (((state)::text = 'SUPERSEDED'::text) AND (superseded_at IS NOT NULL) AND (superseded_by IS NOT NULL) AND (btrim((superseded_by)::text) <> ''::text) AND (supersede_reason IS NOT NULL) AND (btrim((supersede_reason)::text) <> ''::text) AND (superseded_at >= effective_from) AND (revoked_at IS NULL) AND (revoked_by IS NULL) AND (revoke_reason IS NULL)) OR (((state)::text = 'REVOKED'::text) AND (revoked_at IS NOT NULL) AND (revoked_by IS NOT NULL) AND (btrim((revoked_by)::text) <> ''::text) AND (revoke_reason IS NOT NULL) AND (btrim((revoke_reason)::text) <> ''::text) AND (revoked_at >= effective_from) AND (superseded_at IS NULL) AND (superseded_by IS NULL) AND (supersede_reason IS NULL))))
+);
+
+
+--
+-- Name: account_overdraft_grant_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.account_overdraft_grant ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
+    SEQUENCE NAME public.account_overdraft_grant_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
 -- Name: account_owner; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1457,6 +1751,80 @@ ALTER TABLE public.product_ledger_mapping ALTER COLUMN id ADD GENERATED BY DEFAU
 
 
 --
+-- Name: product_overdraft_activation; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.product_overdraft_activation (
+    id bigint NOT NULL,
+    product_id bigint NOT NULL,
+    status character varying(20) DEFAULT 'ACTIVE'::character varying NOT NULL,
+    effective_from timestamp with time zone NOT NULL,
+    effective_to timestamp with time zone,
+    created_at timestamp with time zone NOT NULL,
+    created_by character varying(100) NOT NULL,
+    revoked_at timestamp with time zone,
+    revoked_by character varying(100),
+    revoke_reason character varying(200),
+    CONSTRAINT ck_poa_created_by CHECK ((btrim((created_by)::text) <> ''::text)),
+    CONSTRAINT ck_poa_dates CHECK (((effective_to IS NULL) OR (effective_to > effective_from))),
+    CONSTRAINT ck_poa_immediate_start CHECK ((effective_from = created_at)),
+    CONSTRAINT ck_poa_revoke_state CHECK (((((status)::text = 'ACTIVE'::text) AND (revoked_at IS NULL) AND (revoked_by IS NULL) AND (revoke_reason IS NULL)) OR (((status)::text = 'REVOKED'::text) AND (revoked_at IS NOT NULL) AND (revoked_by IS NOT NULL) AND (btrim((revoked_by)::text) <> ''::text) AND (revoke_reason IS NOT NULL) AND (btrim((revoke_reason)::text) <> ''::text) AND (revoked_at >= effective_from)))),
+    CONSTRAINT ck_poa_status CHECK (((status)::text = ANY ((ARRAY['ACTIVE'::character varying, 'REVOKED'::character varying])::text[])))
+);
+
+
+--
+-- Name: product_overdraft_activation_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.product_overdraft_activation ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
+    SEQUENCE NAME public.product_overdraft_activation_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: product_overdraft_policy; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.product_overdraft_policy (
+    id bigint NOT NULL,
+    activation_id bigint NOT NULL,
+    limit_amount numeric NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    created_by character varying(100) NOT NULL,
+    change_reason character varying(200) NOT NULL,
+    superseded_at timestamp with time zone,
+    superseded_by character varying(100),
+    supersede_reason character varying(200),
+    CONSTRAINT ck_pop_change_reason CHECK ((btrim((change_reason)::text) <> ''::text)),
+    CONSTRAINT ck_pop_created_by CHECK ((btrim((created_by)::text) <> ''::text)),
+    CONSTRAINT ck_pop_limit_finite CHECK ((limit_amount <> ALL (ARRAY['NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric]))),
+    CONSTRAINT ck_pop_limit_nonnegative CHECK ((limit_amount >= (0)::numeric)),
+    CONSTRAINT ck_pop_limit_scale CHECK ((limit_amount = round(limit_amount, 8))),
+    CONSTRAINT ck_pop_supersede_shape CHECK ((((superseded_at IS NULL) AND (superseded_by IS NULL) AND (supersede_reason IS NULL)) OR ((superseded_at IS NOT NULL) AND (superseded_by IS NOT NULL) AND (btrim((superseded_by)::text) <> ''::text) AND (supersede_reason IS NOT NULL) AND (btrim((supersede_reason)::text) <> ''::text) AND (superseded_at >= created_at))))
+);
+
+
+--
+-- Name: product_overdraft_policy_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.product_overdraft_policy ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
+    SEQUENCE NAME public.product_overdraft_policy_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
 -- Name: province; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1672,6 +2040,14 @@ ALTER TABLE ONLY public.account_mandate_rule
 
 
 --
+-- Name: account_overdraft_grant account_overdraft_grant_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.account_overdraft_grant
+    ADD CONSTRAINT account_overdraft_grant_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: account_owner account_owner_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1768,6 +2144,14 @@ ALTER TABLE ONLY public.product_ledger_mapping
 
 
 --
+-- Name: product_overdraft_activation ex_poa_period; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.product_overdraft_activation
+    ADD CONSTRAINT ex_poa_period EXCLUDE USING gist (product_id WITH =, tstzrange(effective_from, LEAST(effective_to, revoked_at), '[)'::text) WITH &&);
+
+
+--
 -- Name: product_balance_rule ex_product_balance_rule_period; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1853,6 +2237,22 @@ ALTER TABLE ONLY public.product_balance_rule
 
 ALTER TABLE ONLY public.product_ledger_mapping
     ADD CONSTRAINT product_ledger_mapping_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: product_overdraft_activation product_overdraft_activation_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.product_overdraft_activation
+    ADD CONSTRAINT product_overdraft_activation_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: product_overdraft_policy product_overdraft_policy_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.product_overdraft_policy
+    ADD CONSTRAINT product_overdraft_policy_pkey PRIMARY KEY (id);
 
 
 --
@@ -2495,6 +2895,20 @@ CREATE INDEX ix_account_hold_reference ON public.account_hold USING btree (refer
 
 
 --
+-- Name: ix_aog_lookup; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_aog_lookup ON public.account_overdraft_grant USING btree (account_id, activation_id, state);
+
+
+--
+-- Name: ix_pop_activation; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_pop_activation ON public.product_overdraft_policy USING btree (activation_id, created_at DESC);
+
+
+--
 -- Name: ix_product_balance_rule_lookup; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2530,10 +2944,31 @@ CREATE UNIQUE INDEX uq_account_owner_active ON public.account_owner USING btree 
 
 
 --
+-- Name: uq_aog_one_active_per_activation; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_aog_one_active_per_activation ON public.account_overdraft_grant USING btree (account_id, activation_id) WHERE ((state)::text = 'ACTIVE'::text);
+
+
+--
 -- Name: uq_hold_api_idempotency; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE UNIQUE INDEX uq_hold_api_idempotency ON public.account_hold USING btree (idempotency_key) WHERE (idempotency_key IS NOT NULL);
+
+
+--
+-- Name: uq_poa_one_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_poa_one_active ON public.product_overdraft_activation USING btree (product_id) WHERE ((status)::text = 'ACTIVE'::text);
+
+
+--
+-- Name: uq_pop_current; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_pop_current ON public.product_overdraft_policy USING btree (activation_id) WHERE (superseded_at IS NULL);
 
 
 --
@@ -2548,6 +2983,27 @@ CREATE UNIQUE INDEX uq_transaction_api_idempotency ON public.transaction USING b
 --
 
 CREATE TRIGGER trg_account_hold_event_immutable BEFORE DELETE OR UPDATE ON public.account_hold_events FOR EACH ROW EXECUTE FUNCTION public.prevent_account_hold_event_mutation();
+
+
+--
+-- Name: account_overdraft_grant trg_aog_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_aog_guard BEFORE INSERT OR DELETE OR UPDATE ON public.account_overdraft_grant FOR EACH ROW EXECUTE FUNCTION public.trg_aog_guard();
+
+
+--
+-- Name: product_overdraft_activation trg_poa_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_poa_guard BEFORE INSERT OR DELETE OR UPDATE ON public.product_overdraft_activation FOR EACH ROW EXECUTE FUNCTION public.trg_poa_guard();
+
+
+--
+-- Name: product_overdraft_policy trg_pop_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_pop_guard BEFORE INSERT OR DELETE OR UPDATE ON public.product_overdraft_policy FOR EACH ROW EXECUTE FUNCTION public.trg_pop_guard();
 
 
 --
@@ -2733,6 +3189,22 @@ ALTER TABLE ONLY public.account_type
 
 
 --
+-- Name: account_overdraft_grant fk_aog_account; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.account_overdraft_grant
+    ADD CONSTRAINT fk_aog_account FOREIGN KEY (account_id) REFERENCES public.account(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: account_overdraft_grant fk_aog_activation; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.account_overdraft_grant
+    ADD CONSTRAINT fk_aog_activation FOREIGN KEY (activation_id) REFERENCES public.product_overdraft_activation(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: legal_entity_board_member fk_board_member_customer; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2901,6 +3373,22 @@ ALTER TABLE ONLY public.product_ledger_mapping
 
 
 --
+-- Name: product_overdraft_activation fk_poa_product; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.product_overdraft_activation
+    ADD CONSTRAINT fk_poa_product FOREIGN KEY (product_id) REFERENCES public.product(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: product_overdraft_policy fk_pop_activation; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.product_overdraft_policy
+    ADD CONSTRAINT fk_pop_activation FOREIGN KEY (activation_id) REFERENCES public.product_overdraft_activation(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: product fk_product_account_type_currency; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3048,5 +3536,5 @@ ALTER TABLE ONLY public.transaction
 -- PostgreSQL database dump complete
 --
 
-\unrestrict SaZUhmRHzCmMWJJdSpQjwVPQWF1rQ08G6JhQ4U5we4LsjoKliFgH9cGDpHnIOXT
+\unrestrict 9lKRQkP9j2C0VgX3MgUgaoN1cGg30d3NgqksBlx75x3niUgINXONQFmctddnVua
 
