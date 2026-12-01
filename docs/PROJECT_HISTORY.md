@@ -3149,6 +3149,424 @@ Currency 1 (IRR)، Branch 1 (`0000001`)، AccountType 1 (`10`)، Product 1 (`SAV
 - گزارش در لحظهٔ خواندن از آرتیکل‌های `journal_entry` موجود (`status='POSTED'`) محاسبه می‌شود و «snapshot» در این مرحله فقط read snapshotِ واحد همان SELECT پارامتری است (تصویر نقطه‌ای از اسناد موجود)، نه snapshot تاریخیِ قفل‌شده/آرشیوشدهٔ مبالغ؛ هر تغییر بعدیِ اسناد در گزارش‌های بعدی منعکس می‌شود.
 - هیچ SQL نوشتنی، DDL/Migration، تغییر داده، درخواست مالی یا Git write انجام نشد؛ گزارش api موجود و جدول `currency` دست‌نخورده؛ همهٔ تغییرات بدون stage/commit باقی مانده‌اند.
 
+### 18.45 اضافه‌برداشت در Withdrawal — هستهٔ داخلی (2026-11-28)
+
+#### دامنه و مبنا
+
+- SHA مبدأ: `3f254818709b428ee68bfd8b27975c4f3978b68c` (HEAD تمیز؛ همهٔ تغییرها فقط همین مرحله).
+- دامنه فقط `POST /api/v1/withdrawals`. رفتار Transfer، Deposit و Reversal تغییر نکرد؛ در مسیرهای مشترک فقط یک متد جدید به قرارداد `IJournalRepository` اضافه شد و هیچ کوئری/ترتیب/قاعدهٔ موجود تغییر نکرد.
+- بدهی = ماندهٔ منفی همان `account_balance.ledger_balance` حساب مشتری. گردش `SOURCE` و سند دوآرتیکلی روی همان سرفصل سپردهٔ مشتری (LIABILITY) حفظ شد؛ هیچ حساب/سرفصل بدهی یا مطالبات جدا ساخته نشد.
+- هیچ Migration/DDL، SQL نوشتنی، تغییر داده، درخواست مالی یا Git write انجام نشد. تنها SQL اجراشده read-only با `corebanking_reader` بود.
+
+#### تغییرات پیاده‌سازی
+
+- `src/application/contracts/ijournalrepository.h`: افزودن `WithdrawalLedgerCapacityResult` با وضعیت‌های `WithinLimit`/`WouldCrossZero`/`NotFound`/`Failed` و متد `checkWithdrawalLedgerCapacity(customerLedgerAccountId, amount)`.
+- `src/infrastructure/repository/journalrepository.{h,cpp}`: پیاده‌سازی متد با یک SELECT پارامتری روی `ledger_account_balance` که تصمیم را در PostgreSQL و NUMERIC می‌گیرد: `((debit_total + CAST(:amount AS NUMERIC)) - credit_total) <= 0`. هیچ تبدیل float یا اتکا به `available_balance` وجود ندارد. فرض: ردیف سرفصل پیش‌تر با `ensureLedgerBalanceRows` ساخته و با `lockLedgerBalanceRows` قفل شده است.
+- `src/application/withdrawalservice.cpp`:
+  - شاخهٔ `WithdrawalFundsStatus::WithinOverdraftCapacity` دیگر `OVERDRAFT_SETTLEMENT_NOT_CONFIGURED` برنمی‌گرداند و اجازهٔ ادامه می‌گیرد. شاخهٔ `Insufficient` و سایر اعتبارسنجی‌ها دست‌نخورده‌اند.
+  - پس از `lockLedgerBalanceRows` و پیش از `appendSourceEntry`/`createDraft`/`applyWithdrawalDecrement`/`applyWithdrawalLedgerDeltas`، متد جدید صدا زده می‌شود. `WouldCrossZero` → `rejectAndCommit("OVERDRAFT_LEDGER_ZERO_CROSSING", ...)` که فقط تراکنش `REJECTED` را ثبت می‌کند و هیچ اثر مالی ندارد؛ `Failed`/`NotFound` → `rollbackFailure("LEDGER_CAPACITY_CHECK_FAILED", ...)`.
+  - `checkWithdrawalFunds` بدون تغییر باقی ماند و همچنان از `ledger_balance`، Hold فعال، حداقل مانده و سقف مؤثر اضافه‌برداشت (که در snapshot زیر قفل خوانده می‌شوند) استفاده می‌کند؛ `available_balance` ذخیره‌شده مبنای تصمیم نیست.
+- `tests/withdrawal_orchestration_test.cpp`: fake جدید برای متد قرارداد، تبدیل سناریوی «Overdraft رد می‌شود» به «Overdraft مجاز است»، و افزودن سناریوی `OVERDRAFT_LEDGER_ZERO_CROSSING` با بررسی نبود `appendSourceEntry`/`createDraft`/`applyWithdrawal`/`applyWithdrawalLedgerDeltas` و ثبت `REJECTED` + Commit. ترتیب فراخوانی‌ها با `journals.checkWithdrawalCapacity` به‌روز شد.
+- `tests/deposit_orchestration_test.cpp` و `tests/reversal_withdrawal_orchestration_test.cpp`: فقط stub برای متد جدید interface (بدون تغییر سناریو یا رفتار).
+- `docs/PROJECT_CONTEXT.md` و همین سند.
+
+#### Build
+
+```bash
+cmake --build /home/it4850/Projects/build-CoreBanking-Desktop-Debug -j2
+```
+
+خروجی واقعی (انتهای Build):
+
+```text
+[  6%] Building CXX object CMakeFiles/CoreBanking.dir/src/infrastructure/repository/journalrepository.cpp.o
+[  7%] Building CXX object CMakeFiles/CoreBanking.dir/src/infrastructure/unitofwork.cpp.o
+[  8%] Linking CXX executable CoreBanking
+[100%] Built target CoreBanking
+```
+
+نتیجه: موفق؛ بدون reconfigure و بدون build directory جدید.
+
+#### آزمون‌های اجراشده (fake، بدون دیتابیس)
+
+```bash
+g++ -std=c++17 -fPIC -I. tests/withdrawal_orchestration_test.cpp \
+  src/application/withdrawalservice.cpp src/application/transactionservice.cpp \
+  src/domain/transaction.cpp src/web/withdrawalcontroller.cpp \
+  src/web/apiresponse.cpp $(pkg-config --cflags --libs Qt5Core) \
+  -o /tmp/opencode/withdrawal_orchestration_test
+/tmp/opencode/withdrawal_orchestration_test
+```
+
+نتیجهٔ واقعی: `All withdrawal orchestration tests passed`.
+
+```bash
+g++ -std=c++17 -fPIC -I. tests/deposit_orchestration_test.cpp \
+  src/application/depositservice.cpp src/application/transactionservice.cpp \
+  src/domain/transaction.cpp src/web/depositcontroller.cpp \
+  src/web/apiresponse.cpp $(pkg-config --cflags --libs Qt5Core) \
+  -o /tmp/opencode/deposit_orchestration_test
+/tmp/opencode/deposit_orchestration_test
+```
+
+نتیجهٔ واقعی: `All deposit orchestration tests passed`.
+
+```bash
+g++ -std=c++17 -fPIC -I. tests/reversal_withdrawal_orchestration_test.cpp \
+  src/application/reversalservice.cpp src/application/transactionservice.cpp \
+  src/domain/transaction.cpp $(pkg-config --cflags --libs Qt5Core) \
+  -o /tmp/opencode/reversal_withdrawal_orchestration_test
+/tmp/opencode/reversal_withdrawal_orchestration_test
+```
+
+نتیجهٔ واقعی: `All reversal withdrawal orchestration tests passed`.
+
+این آزمون‌ها fake/QSQLITE-مانند هستند و جایگزین PostgreSQL، قفل واقعی، هم‌زمانی یا HTTP نیستند.
+
+#### بررسی NUMERIC روی PostgreSQL واقعی — فقط read-only
+
+Harness موقت خارج از مخزن (`/tmp/opencode/ledger_capacity_check.cpp`) با نقش `corebanking_reader` و فقط SELECT، متد واقعی `JournalRepository::checkWithdrawalLedgerCapacity` را روی سرفصل ۲ (سپردهٔ مشتری مشترک، ماندهٔ جاری `debit_total - credit_total = -1580`) اجرا کرد:
+
+```text
+ledger=2 amount=1000 current=-1580 status=WithinLimit
+ledger=2 amount=1580 current=-1580 status=WithinLimit
+ledger=2 amount=1580.00000001 current=-1580 status=WouldCrossZero
+ledger=2 amount=2000 current=-1580 status=WouldCrossZero
+ledger=999999 amount=1 current= status=NotFound
+LEDGER_CAPACITY_READ_ONLY_CHECKS_PASSED
+```
+
+مرز دقیق صفر (`1580`) پذیرفته و یک واحد در آخرین رقم اعشار (`1580.00000001`) رد شد؛ این نشان می‌دهد مقایسه در NUMERIC و بدون گردکردن float انجام می‌شود. هیچ نوشتنی انجام نشد.
+
+پیش‌نیاز Schema نیز read-only تأیید شد: `SELECT conname FROM pg_constraint WHERE conrelid='public.account_balance'::regclass` فقط `account_balance_pkey` و `fk_account_balance_account` را برگرداند؛ یعنی `ck_account_balance_ledger` (که `ledger_balance >= 0` را الزام می‌کرد) در دیتابیس فعلی وجود ندارد و ماندهٔ منفی حساب قابل ذخیره است. این تغییر Schema پیش‌تر توسط کاربر اعمال شده بود و در snapshot `3f25481` ثبت است؛ این مرحله هیچ DDL اجرا نکرد.
+
+#### تکرار درخواست و هم‌زمانی — استدلال و محدودیت
+
+- **Replay:** مسیر idempotency پیش از هر خواندن وضعیت متغیر حساب اجرا می‌شود؛ Replay همان کلید/فingerprint نتیجهٔ ذخیره‌شده (موفق یا `REJECTED`) را برمی‌گرداند و به قفل/مانده/ژورنال دست نمی‌زند. سناریوی Replay در تست fake پاس شد.
+- **هم‌زمانی روی سرفصل مشترک:** هر سه نویسندهٔ `ledger_account_balance` (Deposit/Withdrawal/Reversal) پیش از نوشتن، `lockLedgerBalanceRows` را با `FOR UPDATE` صدا می‌زنند. بررسی `checkWithdrawalLedgerCapacity` پس از همین قفل اجرا می‌شود، بنابراین دو برداشت هم‌زمان از دو حساب با سرفصل مشترک سریال می‌شوند و دومی ماندهٔ به‌روزشدهٔ اولی را می‌بیند. Transfer به `ledger_account_balance` نمی‌نویسد و در این قفل شریک نیست؛ دامنهٔ این تضمین فقط Deposit/Withdrawal/Reversal است.
+- **قواعد مؤثر و درج Override جدید:** `withdraw` ابتدا `lockAccountRow` را با `FOR UPDATE` می‌گیرد و سپس snapshot قواعد را می‌خواند. درج ردیف جدید در `account_balance_rule_override` به‌خاطر FK به `account` یک قفل `FOR KEY SHARE` روی همان ردیف حساب می‌گیرد که با `FOR UPDATE` تعارض دارد؛ بنابراین درج Override تا commit/rollback برداشت متوقف می‌شود. **این استدلال فقط برای INSERT معتبر است**؛ UPDATE/DELETE روی Override و همهٔ نوشتن‌های `product_balance_rule` با این مسیر سریال نمی‌شوند. تحلیل تفصیلی و طرح اصلاح در بخش 18.46 آمده است.
+- **محدودیت:** هیچ آزمون هم‌زمانی واقعی (دو اتصال/دو درخواست) اجرا نشد؛ استدلال بالا از ترتیب قفل‌ها و مدل قفل PostgreSQL است، نه شاهد اجرایی.
+
+#### HTTP و داده
+
+- **آزمون HTTP مالی اجرا نشد.** طبق دستور صریح، بدون تأیید جداگانه هیچ درخواست مالی روی `corebanking` ارسال نشد. علاوه بر آن، جدول‌های `product_balance_rule` و `account_balance_rule_override` در حال حاضر صفر ردیف‌اند؛ سقف مؤثر اضافه‌برداشت هر حساب صفر است و بدون Rule مجاز، مسیر `WithinOverdraftCapacity` از طریق API قابل تمرین نیست.
+- هیچ شناسهٔ کسب‌وکاری جدیدی ساخته نشد. دادهٔ موجود (۵ حساب، ۲ سرفصل، ماندهٔ سرفصل ۲ برابر `-1580`) دست‌نخورده ماند.
+
+#### محدودیت‌ها و اجرانشده‌ها
+
+- آزمون HTTP واقعی اضافه‌برداشت و `422 OVERDRAFT_LEDGER_ZERO_CROSSING` روی دیتابیس اصلی اجرا نشده است (نیازمند تأیید جداگانه + Rule اضافه‌برداشت).
+- هم‌زمانی واقعی، Fault Injection، Rollback/Commit نامشخص و رفتار با Rule سطح محصولِ هم‌زمان آزمون نشده‌اند.
+- ناوردای `debit - credit <= 0` بر پایهٔ `ledger_account_balance` نگهداری‌شده است، نه بازمحاسبهٔ مستقیم از `journal_entry`؛ در صورت drift تاریخی بین این دو، بررسی ممکن است با Trial Balance اختلاف داشته باشد.
+- سقف مؤثر همچنان سیاست فعلی snapshot را دارد (فعال‌بودن اضافه‌برداشت محصول و Override و `LEAST` سقف‌ها)؛ این مرحله سیاست Rule را بازتعریف نکرد.
+- تسویه/بازپرداخت بدهی اضافه‌برداشت، برگشت برداشتِ مصرف‌کنندهٔ اضافه‌برداشت و مسیر Transfer نیازمند تسویه همچنان خارج از دامنه‌اند.
+
+### 18.46 بازبینی مرحلهٔ اضافه‌برداشت — Savepoint مسیر رد و تحلیل هم‌زمانی قواعد (2026-11-28)
+
+#### دامنه
+
+- مبنا همان `3f25481` و تغییرهای uncommitted مرحلهٔ 18.45 است. فقط `POST /api/v1/withdrawals` بازبینی/اصلاح شد.
+- Transfer، Deposit، Reversal و Schema تغییر نکردند. هیچ Git write، DDL، SQL نوشتنی یا درخواست مالی اجرا نشد. تنها SQL اجراشده read-only با `corebanking_reader` بود.
+
+#### ۱) مسیر `ensureLedgerBalanceRows → lockLedgerBalanceRows → checkWithdrawalLedgerCapacity → rejectAndCommit` و اصلاح نقص
+
+**مسیر فعلی (پس از اصلاح):**
+
+- `src/application/withdrawalservice.cpp:466` — `beginWithdrawalLedgerSavepoint` (SAVEPOINT `withdrawal_ledger_guard`).
+- `src/application/withdrawalservice.cpp:479` — `ensureLedgerBalanceRows` (ممکن است ردیف‌های `ledger_account_balance` را بسازد).
+- `src/application/withdrawalservice.cpp:493` — `lockLedgerBalanceRows` (`FOR UPDATE` روی ردیف‌های سرفصل).
+- `src/application/withdrawalservice.cpp:521` — `checkWithdrawalLedgerCapacity` (مقایسهٔ NUMERIC روی همان ردیف قفل‌شده).
+- `src/application/withdrawalservice.cpp:537` — در حالت `WouldCrossZero`، `rollbackWithdrawalLedgerSavepoint` (یعنی `ROLLBACK TO SAVEPOINT` + `RELEASE`).
+- `src/application/withdrawalservice.cpp:546` — سپس `rejectAndCommit("OVERDRAFT_LEDGER_ZERO_CROSSING", ...)`.
+- `src/application/withdrawalservice.cpp:557` — در مسیر موفق، `releaseWithdrawalLedgerSavepoint` پیش از هر نوشتن مالی.
+- پیاده‌سازی: `src/infrastructure/repository/journalrepository.cpp:225/239/265`.
+
+**نقصی که پیش از این اصلاح وجود داشت:** `ensureLedgerBalanceRows` پیش از بررسی ظرفیت اجرا می‌شد. اگر ردیف `ledger_account_balance` برای یکی از دو سرفصل وجود نداشت، همان‌جا INSERT می‌شد؛ سپس اگر بررسی ظرفیت `WouldCrossZero` برمی‌گرداند، `rejectAndCommit` کل تراکنش را commit می‌کرد و در نتیجه یک `422` می‌توانست ردیف GL جدید (با مقدار صفر) باقی بگذارد. این خلاف قرارداد «رد فقط وضعیت `REJECTED`» بود.
+
+**رفتار پس از اصلاح:** در حالت `OVERDRAFT_LEDGER_ZERO_CROSSING`، Savepoint به عقب برمی‌گردد و هر ردیف `ledger_account_balance` که در همین تلاش ساخته شده باشد حذف می‌شود؛ سپس `rejectAndCommit` اجرا می‌شود. تنها چیزی که commit می‌شود ردیف `transaction` است که **پیش از** Savepoint ساخته شده و با `transactionService.reject` به `REJECTED` + `result_code`/`result_message` می‌رسد. هیچ `journal`، `journal_entry`، تغییر `account_balance`، و هیچ ردیف/تغییر `ledger_account_balance` جدیدی commit نمی‌شود. اگر `ensure` یا `lock` یا بررسی ظرفیت با خطای واقعی شکست بخورد، مسیر `rollbackFailure` کل تراکنش را rollback می‌کند (Savepoint هم با آن از بین می‌رود).
+
+**تست رگرسیون:** در `tests/withdrawal_orchestration_test.cpp`، سناریوی `testLedgerZeroCrossingIsRejectedWithoutFinancialEffect` علاوه بر نبود `appendSourceEntry`/`createDraft`/`applyWithdrawal`/`applyWithdrawalLedgerDeltas` و ثبت `REJECTED` + commit، اکنون بررسی می‌کند `journals.rollbackLedgerSavepoint` صدا زده شده و `journals.releaseLedgerSavepoint` صدا زده نشده است. تست ترتیب موفق نیز `beginLedgerSavepoint` را پیش از `ensureLedger` و `releaseLedgerSavepoint` را پس از `checkWithdrawalCapacity` و پیش از `appendSourceEntry` تأیید می‌کند.
+
+**محدودیت:** این تست fake فقط ترتیب/فراخوانی قرارداد را اثبات می‌کند، نه رفتار واقعی `SAVEPOINT`/`ROLLBACK TO` در PostgreSQL. رفتار واقعی دیتابیس در این مرحله با HTTP آزمون نشد.
+
+#### ۲) هم‌زمانی `product_balance_rule` و `account_balance_rule_override` — INSERT/UPDATE/DELETE جداگانه
+
+**زمان خواندن قواعد:** `withdraw` ابتدا در `src/application/withdrawalservice.cpp:335` ردیف حساب را با `SELECT ... FROM account ... FOR UPDATE` قفل می‌کند (`src/infrastructure/repository/accountstaterepository.cpp:43`). سپس در `src/application/withdrawalservice.cpp:373` تابع `loadLockedAccountSnapshot` را صدا می‌زند که در `src/infrastructure/repository/balancerepository.cpp:56` با `FOR UPDATE OF a, b` ردیف حساب و مانده را قفل می‌کند، اما زیرکوئری‌های `product_balance_rule` و `account_balance_rule_override` در همان SELECT **بدون هیچ قفل ردیفی** خوانده می‌شوند. یعنی قواعد در یک snapshot خوانده می‌شوند که با `FOR UPDATE` حساب/مانده محافظت می‌شود، نه با قفل ردیف‌های قاعده.
+
+**Schema (read-only):** هر دو جدول FK به والد دارند (`account_balance_rule_override.account_id → account(id) ON DELETE RESTRICT` و `product_balance_rule.product_id → product(id) ON DELETE RESTRICT`) و EXCLUDE gist روی بازهٔ زمانی. این EXCLUDE فقط نوشتن‌های هم‌پوشانِ همان جدول را با هم تعارض می‌دهد، نه خواندن Withdrawal را.
+
+**نتیجهٔ بررسی جداگانه:**
+
+| عملیات نویسنده | قفل والد | آیا با `withdraw` سریال می‌شود؟ |
+|---|---|---|
+| INSERT `account_balance_rule_override` | FK یک `FOR KEY SHARE` روی ردیف `account` می‌گیرد | **بله** — با `FOR UPDATE` حساب تعارض دارد و تا commit/rollback برداشت بلوکه می‌شود |
+| UPDATE `account_balance_rule_override` (بدون تغییر `account_id`) | FK دوباره بررسی نمی‌شود؛ قفل والد گرفته نمی‌شود | **خیر** — می‌تواند هم‌زمان commit شود و snapshot مقدار قدیمی را ببیند |
+| UPDATE `account_balance_rule_override` با تغییر `account_id` | فقط والد جدید بررسی می‌شود؛ والد قدیمی قفل نمی‌شود | **خیر** (قابل اتکا نیست) |
+| DELETE `account_balance_rule_override` | حذف فرزند نیازی به قفل والد ندارد | **خیر** |
+| INSERT / UPDATE / DELETE `product_balance_rule` | FK یک `FOR KEY SHARE` روی ردیف `product` می‌گیرد، اما `withdraw` ردیف `product` را قفل نمی‌کند | **خیر** |
+
+بنابراین ادعای قبلی که «FK درج Override را پوشش می‌دهد» فقط برای **INSERT** معتبر است و به UPDATE/DELETE یا `product_balance_rule` تعمیم داده نمی‌شود. در سطح READ COMMITTED، snapshot قواعد می‌تواند مقدار قبل از یک UPDATE/DELETE هم‌زمان را ببیند و تصمیم سقف اضافه‌برداشت با قاعدهٔ commit‌شدهٔ جدید هم‌راستا نباشد.
+
+**طرح پیشنهادی (اجرا نشد؛ نیازمند تأیید):**
+
+- **قرارداد نویسندهٔ قواعد (بدون DDL):**
+  - هر نویسندهٔ `account_balance_rule_override` (INSERT/UPDATE/DELETE) در همان تراکنش ابتدا `SELECT id FROM account WHERE id = :account_id FOR UPDATE` (یا `FOR NO KEY UPDATE`) بگیرد.
+  - هر نویسندهٔ `product_balance_rule` (INSERT/UPDATE/DELETE) در همان تراکنش ابتدا `SELECT id FROM product WHERE id = :product_id FOR UPDATE` بگیرد.
+- **تغییر لازم در Withdrawal (در دامنه):** پس از `lockAccountRow` و پیش از `loadLockedAccountSnapshot`، یک `SELECT id FROM product WHERE id = :product_id FOR SHARE` اضافه شود. `FOR SHARE` با `FOR UPDATE` نویسنده تعارض دارد و با سایر خواننده‌ها سازگار است.
+- **ترتیب قفل الزامی برای جلوگیری از Deadlock:** `account → product → account_balance → holds`. نویسندهٔ Override فقط `account`، نویسندهٔ Product Rule فقط `product`، و Withdrawal هر دو را به همین ترتیب می‌گیرد.
+- **محدودیت این طرح:** قرارداد نویسندهٔ قواعد یک مسیر خارج از دامنهٔ فعلی است (هرچند امروز هیچ API/کد نویسندهٔ Rule وجود ندارد و جدول‌ها خالی‌اند) و افزودن قفل `product` رفتار قفل Withdrawal را تغییر می‌دهد. طبق دستور، پیش از اجرا توقف و تأیید گرفته می‌شود.
+
+**گزینه‌های نیازمند DDL/تغییر خارج از دامنه (اجرا نشد):** افزودن ستون نسخه + Trigger روی جدول‌های Rule و بازخوانی/Retry در Withdrawal، یا استفاده از isolation سطح `SERIALIZABLE` و Retry در `UnitOfWork` مشترک. هیچ‌کدام بدون تأیید پیاده نشدند.
+
+**آزمون هم‌زمانی واقعی:** اجرا نشد. تحلیل بالا از مدل قفل PostgreSQL و متن کوئری‌هاست، نه شاهد اجرایی.
+
+#### ۳) Build و تست‌های این بازبینی
+
+```bash
+cmake --build /home/it4850/Projects/build-CoreBanking-Desktop-Debug -j2
+```
+
+نتیجهٔ واقعی: `[100%] Built target CoreBanking`.
+
+```bash
+/tmp/opencode/withdrawal_orchestration_test
+```
+
+نتیجهٔ واقعی: `All withdrawal orchestration tests passed`.
+
+```bash
+/tmp/opencode/deposit_orchestration_test
+```
+
+نتیجهٔ واقعی: `All deposit orchestration tests passed`.
+
+```bash
+/tmp/opencode/reversal_withdrawal_orchestration_test
+```
+
+نتیجهٔ واقعی: `All reversal withdrawal orchestration tests passed`.
+
+هر سه فایل تست پس از افزودن سه متد Savepoint به fakeها دوباره کامپایل و اجرا شدند. این‌ها fake هستند و جایگزین PostgreSQL/قفل/هم‌زمانی/HTTP نیستند.
+
+#### ۴) طرح آزمون واقعی با باینری تازه (اجرا نشده)
+
+**پیش‌نیازها (همه نیازمند تأیید جداگانه؛ هیچ‌کدام اجرا نشد):**
+
+1. ساخت Rule با SQL دستی توسط کاربر (مدل مجاز به نوشتن نیست): یک `product_balance_rule` برای محصول حساب آزمایشی با `overdraft_enabled = TRUE`، `overdraft_limit >= 1580`، `minimum_balance = 0`، `effective_from` در گذشته و `effective_to = NULL`. در صورت نیاز به آزمون Override، یک `account_balance_rule_override` با `overdraft_enabled = TRUE` و سقف مشخص.
+2. انتخاب/ساخت حساب آزمایشی با `ledger_account_id = 2` و `ledger_balance` معلوم. توجه: هر ۵ حساب فعلی روی سرفصل ۲ هستند و ماندهٔ خالص GL آن `-1580` است؛ ظرفیت مشترک فعلی ۱۵۸۰ واحد است.
+3. ثبت مقادیر پایه با SELECT: `account_balance` حساب‌ها، `ledger_account_balance` سرفصل ۲، و شمارش `journal`/`journal_entry`.
+
+**سناریوها:**
+
+- **A — برداشت موفق تا سقف:** با سقف مؤثر ۱۰۰، برداشت `100` → انتظار موفقیت، کاهش ۱۰۰ از `account_balance`، افزایش ۱۰۰ در `debit_total` سرفصل ۲.
+- **B — رد یک واحد بالاتر از سقف:** برداشت `100.00000001` → انتظار `422` با کد موجودی/سقف (نه Zero-Crossing)، بدون Journal/Entry و بدون تغییر مانده.
+- **C — پذیرش در صفر GL:** با سقف مؤثر حداقل برابر ظرفیت باقی‌ماندهٔ سرفصل (`R = -(debit_total - credit_total)` فعلی)، برداشت دقیقاً `R` → انتظار موفقیت و رسیدن `debit_total - credit_total` به `0`.
+- **D — رد عبور از صفر GL:** پس از C، برداشت `0.00000001` → انتظار `422 OVERDRAFT_LEDGER_ZERO_CROSSING`، فقط تراکنش `REJECTED`، بدون ردیف GL/Journal/Entry جدید.
+- **E — Replay:** تکرار درخواست موفق A با همان `idempotencyKey` و همان payload → انتظار همان نتیجهٔ ذخیره‌شده، بدون Journal دوم و بدون تغییر مالی جدید.
+- **F — رقابت دو حساب روی سرفصل مشترک:** دو برداشت هم‌زمان از دو حساب با مجموع بیشتر از ظرفیت باقی‌مانده → انتظار موفقیت یکی و `422` دیگری. **هشدار:** سرور محلی تک‌ریسمانی/با Connection مشترک است؛ برای هم‌پوشانی واقعی دو تراکنش PostgreSQL باید دو Connection مستقل یا Harness جدا استفاده شود، وگرنه این سناریو فقط ترتیب سریال را نشان می‌دهد.
+
+**SELECTهای تأیید پیشنهادی:**
+
+```sql
+SELECT account_id, ledger_balance, available_balance
+FROM public.account_balance WHERE account_id IN (:a, :b);
+
+SELECT ledger_account_id, debit_total, credit_total,
+       debit_total - credit_total AS net
+FROM public.ledger_account_balance WHERE ledger_account_id = 2;
+
+SELECT id, status, result_code, result_message
+FROM public.transaction WHERE idempotency_key = :key;
+
+SELECT j.id, j.status, je.sequence_no, je.ledger_account_id,
+       je.debit_amount, je.credit_amount
+FROM public.journal j
+JOIN public.journal_entry je ON je.journal_id = j.id
+WHERE j.transaction_id = :transaction_id;
+
+SELECT count(*) FROM public.journal WHERE transaction_id = :transaction_id;
+```
+
+برای سناریوی D باید `count(*)` ژورنال صفر باشد و هیچ ردیف `ledger_account_balance` جدیدی (نسبت به قبل) اضافه نشده باشد.
+
+**وضعیت:** هیچ‌یک از سناریوهای HTTP اجرا نشد؛ نه Rule ساخته شد و نه درخواست مالی ارسال شد. اجرای آن‌ها نیازمند تأیید جداگانه است.
+
+#### ۵) محدودیت‌های باقی‌مانده
+
+- آزمون HTTP مالی اضافه‌برداشت، `422 OVERDRAFT_LEDGER_ZERO_CROSSING`، Replay واقعی و رقابت دو حساب اجرا نشده است.
+- رفتار واقعی `SAVEPOINT`/`ROLLBACK TO` در رد برداشت فقط با fake بررسی شده، نه با PostgreSQL واقعی.
+- هم‌زمانی UPDATE/DELETE روی Override و همهٔ نوشتن‌های `product_balance_rule` تضمین نشده و طرح اصلاح آن نیازمند تأیید است.
+- ناوردای `debit - credit <= 0` بر پایهٔ `ledger_account_balance` نگهداری‌شده است، نه بازمحاسبهٔ مستقیم از `journal_entry`.
+- تسویه/بازپرداخت بدهی، برگشت برداشتِ مصرف‌کنندهٔ اضافه‌برداشت و مسیر Transfer نیازمند تسویه همچنان خارج از دامنه‌اند.
+
+### 18.47 آماده‌سازی حساب پس‌انداز `03` روی سرفصل `20600101` — فقط از API (2026-11-29)
+
+#### محدوده و پیش‌شرط
+
+- تأیید صریح کاربر برای ساخت چهار رکورد پیکربندی و افتتاح دقیقاً یک حساب در دیتابیس موجود `corebanking`. هیچ دیتابیس جدیدی ساخته نشد.
+- اتصال API بررسی شد: `src/infrastructure/database.cpp` به `localhost:5432/corebanking` با کاربر `corebanking` وصل می‌شود. سرور محلی از Build موجود (`/home/it4850/Projects/build-CoreBanking-Desktop-Debug/CoreBanking`) اجرا شد و `GET /api/v1/health` پاسخ `200` داد. مقایسهٔ پاسخ `GET /api/v1/ledger-accounts`، `/account-types`، `/currencies` و `/products` با `SELECT`های read-only تطابق کامل داشت (۲ سرفصل، ۱ نوع حساب `10`، ارز `IRR` id=1، ۱ محصول).
+- پیش‌بررسی read-only با `corebanking_reader`: ارز IRR (id=1) ACTIVE، شعبهٔ id=1 ACTIVE، مشتریان 1..4 ACTIVE، و کد سرفصل `20600101` و کد نوع حساب `03` هر دو غایب (count=0). محیط با گزارش قبلی یکسان بود.
+
+#### رکوردهای ساخته‌شده از API
+
+| موجودیت | شناسه | جزئیات | پاسخ |
+|---|---|---|---|
+| سرفصل `ledger_account` | 3 | code=`20600101`، LIABILITY، currencyId=1، isPostable=true، ACTIVE | `201` |
+| نوع حساب `account_type` | 2 | code=`03`، currencyId=1، ACTIVE | `201` |
+| محصول `product` | 2 | code=`SAV-03-IRR`، accountTypeId=2، currencyId=1، ACTIVE، effectiveFrom=2026-01-01، effectiveTo=null | `201` |
+| نگاشت `product_ledger_mapping` | 2 | productId=2، accountTypeId=2، currencyId=1، ledgerAccountId=3، ACTIVE، effectiveFrom=2026-01-01، effectiveTo=null | `201` |
+
+هیچ POST نتیجهٔ مبهم نداشت؛ همه `201` با بدنهٔ کامل برگرداندند و نیازی به Retry نبود.
+
+#### پیش‌بررسی پیش از افتتاح
+
+- کوئری read-only با همان JOIN/شرط‌های `AccountOpeningService` نشان داد دقیقاً **یک** نگاشت مؤثر (id=2) برای محصول 2 وجود دارد.
+- `ledger_account_balance` برای سرفصل 3 صفر ردیف بود.
+
+#### افتتاح حساب
+
+`POST /api/v1/accounts` با `{"productId":2,"openingBranchId":1,"ownerCustomerIds":[1]}` → `201 Created`:
+
+- account id=6، accountNumber=`0300000000019` (تولیدشده توسط API)، accountTypeId=2، productId=2، currencyId=1، openingBranchId=1، ledgerAccountId=3، productLedgerMappingId=2، status=ACTIVE.
+
+#### تأیید read-only پس از افتتاح
+
+- پیشوند شماره حساب `03` است.
+- حساب ACTIVE و مالکیت مشتری 1 ACTIVE ثبت شده است.
+- `account_balance`: `ledger_balance=0`، `available_balance=0`.
+- `account_hold` برای حساب 6 صفر ردیف (و `account_hold_status` فعال صفر).
+- `account.ledger_account_id=3` که کد آن `20600101` است.
+- `ledger_account_balance` برای سرفصل 3 همچنان صفر ردیف.
+- تعداد حساب‌های محصول 2 دقیقاً ۱ است.
+
+#### محدودیت‌ها
+
+- این مرحله فقط آماده‌سازی حساب است؛ آزمون Savepoint/`OVERDRAFT_LEDGER_ZERO_CROSSING` مسیر رد برداشت جزو این اجرا نبود.
+- هیچ Rule اضافه‌برداشت، درخواست مالی، SQL نوشتنی/DDL، تغییر کد یا Git انجام نشد. سرور محلی پس از آزمون متوقف شد.
+
+### 18.48 پیاده‌سازی سیاست اضافه‌برداشت فقط‌برداشت — Migration 019 + اتصال Withdrawal (2026-11-30)
+
+#### دامنه و مرز اجرا
+
+- فقط ویرایش فایل. Migration اعمال نشد، هیچ DDL/SQL نوشتنی، Build، تست، درخواست مالی یا Git write اجرا نشد. تنها SQL اجراشده read-only با `corebanking_reader` برای تأیید immutability و نصب `btree_gist` بود.
+- مبنای طراحی: گزارش نهایی مرحلهٔ بازبینی (سه اصلاح: ابطال/تاریخچه، قفل/دسترسی، مبلغ/`available_balance`) و تصمیم مالک پروژه: هر سه جدول مالک `corebanking` هستند؛ نقش جدید/privilege/`SECURITY DEFINER`/اعتبارنامه/مسیر ادمین اضافه نشد؛ bypass نوشتن مستقیم ریسک باقی‌ماندهٔ پذیرفته‌شده و defer‌شده است.
+- Deposit، Transfer، Reversal و قواعد مشترک (`product_balance_rule`, `account_balance_rule_override`) تغییر نکردند.
+
+#### فایل‌های تغییرکرده
+
+- `database/schema/019_withdrawal_overdraft_policy.sql` (جدید؛ DRAFT، اعمال‌نشده).
+- `src/application/contracts/ibalancerepository.h`: افزودن `WithdrawalOverdraftLimitResult` و سه متد `lockWithdrawalProductGate`/`captureWithdrawalDecisionTimestamp`/`readWithdrawalOverdraftLimit`.
+- `src/infrastructure/repository/balancerepository.{h,cpp}`: پیاده‌سازی گیت محصول (`SELECT ... FOR SHARE OF p`)، گرفتن `decision_ts` با دقت میکروثانیه (`to_char(statement_timestamp() AT TIME ZONE 'UTC', '...US') || '+00'`)، و خواندن سیاست با `LEFT JOIN` و `::text` برای حفظ دقت NUMERIC.
+- `src/application/withdrawalservice.cpp`: گیت محصول پس از قفل حساب و پیش از قفل مانده/Hold، گرفتن یک `decision_ts` در دستور جدا، خواندن سیاست در دستور جدا، و استفادهٔ همان `effectiveLimit` در `checkWithdrawalFunds` و `applyWithdrawalDecrement`.
+- `tests/withdrawal_orchestration_test.cpp`: fake سه متد جدید، ترتیب فراخوانی جدید، و سناریوهای سقف دقیق/fallback صفر/خطای خواندن سیاست/خطای گیت/خطای timestamp؛ جداسازی صریح fake از توالی واقعی Savepoint.
+- `tests/deposit_orchestration_test.cpp` و `tests/reversal_withdrawal_orchestration_test.cpp`: فقط stub سه متد جدید interface.
+- `tests/withdrawal_overdraft_race_test.cpp` (جدید؛ آماده، اجرانشده): harness هم‌زمانی واقعی PostgreSQL برای race فعال‌سازی اول؛ assert شناسهٔ واقعی activation و cap حتی وقتی Grant وجود ندارد.
+- `tests/withdrawal_overdraft_acceptance.sh` (جدید؛ آماده، اجرانشده): آزمون واقعی HTTP/PostgreSQL مسیر رد Savepoint.
+- `docs/PROJECT_CONTEXT.md` و همین سند.
+
+#### Migration 019 — تصمیم‌های DDL
+
+- `product_overdraft_activation`: `effective_from = created_at` (شروع فوری)، `effective_to` اصلی immutable، ابطال جداگانه در `revoked_at` و ترمینال؛ EXCLUDE gist روی `tstzrange(effective_from, LEAST(effective_to, revoked_at), '[)')` نگه داشته شد (نه Trigger-only). یک active به‌ازای محصول با ایندکس یکتا.
+- `product_overdraft_policy`: نسخه‌های append-only؛ ویرایش سقف = supersede ردیف جاری + درج ردیف جدید با همان `activation_id`؛ `limit_amount` با scale ≤ 8 و غیرمنفی/متناهی.
+- `account_overdraft_grant`: یک Grant جاری به‌ازای `(account_id, activation_id)`؛ ابطال و جانشینی ترمینال و در ستون‌های جدا؛ فعال‌سازی مجدد با `activation_id` جدید هرگز Grant قدیمی را احیا نمی‌کند.
+- Triggerها: رد DELETE، رد تغییر فیلدهای هویتی/دوره/حسابرسی، رد `created_at`/`revoked_at`/`superseded_at` آینده، رد ابطال/جانشینی پیش از ایجاد، و رد Grant خارج از دوره/محصول activation. هیچ `GRANT`/`REVOKE`/`SECURITY DEFINER` در فایل نیست.
+
+#### قرارداد مبلغ
+
+- ورودی Withdrawal بدون تغییر: رشتهٔ اعشاری مطابق `^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,8})?$` با حداقل یک رقم غیرصفر؛ مسیر JSON Number همچنان با round-trip هشت‌رقمی کنترل می‌شود.
+- سقف‌های جدید و `effective_limit` فقط به‌صورت رشتهٔ اعشاری دقیق و `NUMERIC` منتقل می‌شوند؛ هیچ‌کدام از double عبور نمی‌کنند. کران بالای مسیر JSON Number همان کران دقیق نمایش هشت‌رقمی double است (نه ادعای `2^53`)؛ مسیر رشته فقط با `NUMERIC` PostgreSQL محدود می‌شود.
+
+#### آزمون‌های آماده‌شده (اجرانشده)
+
+- **Fake orchestration** (`tests/withdrawal_orchestration_test.cpp`): ترتیب `accounts.lockRow → balances.lockProductGate → balances.captureDecisionTimestamp → balances.lockRow → holds.lockRows → balances.snapshot → balances.readOverdraftLimit → balances.checkFunds`; استفادهٔ همان `effectiveLimit` در تصمیم و به‌روزرسانی مانده؛ fallback صفر بدون Grant؛ کدهای خطای `OVERDRAFT_POLICY_READ_FAILED`/`PRODUCT_GATE_LOCK_FAILED`/`DECISION_TIMESTAMP_FAILED`. تست Zero-Crossing همچنان rollback را پیش از ثبت `REJECTED` و commit بررسی می‌کند؛ این فقط ترتیب fake است و توالی واقعی `ROLLBACK TO SAVEPOINT` سپس `RELEASE SAVEPOINT` را اثبات نمی‌کند.
+- **Race واقعی** (`tests/withdrawal_overdraft_race_test.cpp`): دو اتصال مستقل؛ ابتدا activation+policy (بدون Grant) commit می‌شود، سپس مسیر Withdrawal قفل حساب/گیت/`decision_ts`/خواندن سیاست را اجرا می‌کند و `activationId` واقعی، `productCap` دقیق، `grantId=0` و `effectiveLimit="0"` را assert می‌کند. این harness یک activation+policy آزمایشی می‌نویسد و شناسه‌ها را چاپ می‌کند؛ نیازمند تأیید جداگانه است.
+- **HTTP/PostgreSQL واقعی** (`tests/withdrawal_overdraft_acceptance.sh`): `422 OVERDRAFT_LEDGER_ZERO_CROSSING`، دقیقاً یک تراکنش `REJECTED` (یافتن با `idempotency_key`)، نبود `journal`/`journal_entry`، عدم تغییر `account_balance`، و نبود ردیف `ledger_account_balance` مقصد قبل و بعد. این اسکریپت درخواست مالی ارسال می‌کند و فقط پس از تأیید و با fixtureهای آماده اجرا می‌شود.
+
+#### اجرانشده‌ها / گام بعد
+
+- Migration 019 اعمال نشده؛ بنابراین هیچ آزمون واقعی روی سه جدول جدید ممکن نبوده است.
+- Build و هیچ تست fake/واقعی/هم‌زمانی/HTTP اجرا نشده است. این‌ها verification gap هستند، نه ادعای پاس‌شدن.
+- مسیرهای ادمین برای ساخت activation/policy/grant همچنان ثبت‌نشده‌اند؛ fixtureهای آزمون واقعی باید با تأیید جداگانه ساخته شوند.
+- bypass نوشتن مستقیم با نقش مالک، ریسک باقی‌ماندهٔ پذیرفته‌شده و defer‌شده به بازبینی امنیتی آینده است.
+
+### 18.49 عملیات نوشتنی داخلی سیاست اضافه‌برداشت — فعال‌سازی/فعال‌سازی مجدد/ابطال/ویرایش سقف/Grant (2026-11-30)
+
+#### دامنه و مرز اجرا
+
+- فقط ویرایش فایل. Migration 019 اعمال نشد؛ هیچ DDL/SQL نوشتنی، Build، تست، درخواست مالی یا Git write اجرا نشد.
+- هیچ مسیر HTTP ادمین، احراز هویت، نقش، privilege، `SECURITY DEFINER` یا اعتبارنامه اضافه نشد. هر سه جدول همچنان مالک `corebanking` هستند.
+- Deposit، Transfer، Reversal و قواعد مشترک (`product_balance_rule`, `account_balance_rule_override`) تغییر نکردند.
+- تصمیم معماری: به‌جای گسترش `ITransactionUnitOfWork` (که سه fake موجود را می‌شکست و مسیر مالی را دست می‌زد)، یک UnitOfWork/Repository اختصاصی برای این سطح داخلی ساخته شد.
+
+#### فایل‌های تغییرکرده
+
+- `src/application/contracts/ioverdraftpolicyrepository.h` (جدید): رکوردهای خواندنی (`OverdraftActivationRecord`/`OverdraftCapRecord`/`OverdraftGrantRecord`) با timestamp متن دقیق میکروثانیه و limit متن اعشاری دقیق، و متدهای قفل/خواندن/نوشتن.
+- `src/application/contracts/ioverdraftpolicyunitofwork.h` (جدید): `IOverdraftPolicyUnitOfWork` + `IOverdraftPolicyUnitOfWorkFactory` اختصاصی.
+- `src/application/overdraftpolicyservice.{h,cpp}` (جدید): هفت عملیات نوشتنی داخلی.
+- `src/infrastructure/repository/overdraftpolicyrepository.{h,cpp}` (جدید): پیاده‌سازی QPSQL با `CAST(... AS TIMESTAMPTZ)`/`CAST(... AS NUMERIC)`؛ timestamp با `to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` و بدون گذر از double.
+- `src/infrastructure/overdraftpolicyunitofwork.{h,cpp}` (جدید): بستهٔ تراکنش با همان state machine ایمن `UnitOfWork` موجود (شامل `CommitOutcomeUnknown`/`RollbackFailed` و بستن اتصال در حالت نامعلوم).
+- `tests/overdraft_policy_orchestration_test.cpp` (جدید؛ آماده، اجرانشده): fake orchestration.
+- `tests/overdraft_policy_postgres_test.cpp` (جدید؛ آماده، اجرانشده): harness واقعی PostgreSQL.
+- `CMakeLists.txt`: افزودن شش منبع جدید به target اصلی.
+- `docs/PROJECT_CONTEXT.md` و همین سند.
+
+#### عملیات و ترتیب قفل
+
+- `activateProduct`: قفل محصول `FOR UPDATE` → گرفتن timestamp → خواندن activation فعال در دستور جدا → رد اگر هر ردیف ACTIVE وجود دارد (حتی منقضی طبیعی) → درج activation + سقف اولیه. یک تراکنش.
+- `reactivateProduct`: قفل محصول `FOR UPDATE` → timestamp → خواندن activation فعال → رد اگر وجود ندارد/بدون انقضا/هنوز منقضی نشده → بستن ردیف منقضی **بدون تغییر `effective_to`** → درج activation جدید با شناسهٔ جدید + سقف اولیه. یک تراکنش؛ شکست پس از بستن، کل عملیات را rollback می‌کند.
+- `revokeActivation`: `findActivationProduct` (پیش‌قفل) → قفل محصول `FOR UPDATE` → timestamp → خواندن activation → فقط ACTIVE → ابطال؛ `effective_to` بازنویسی نمی‌شود.
+- `editCap`: `findActivationProduct` → قفل محصول `FOR UPDATE` → timestamp → خواندن activation → فقط ACTIVE → خواندن سقف جاری → supersede سقف جاری → درج سقف جدید **با همان `activation_id`**. شکست پس از supersede کل عملیات را rollback می‌کند.
+- `createGrant`/`replaceGrant`/`revokeGrant`: قفل حساب `FOR UPDATE` → خواندن محصول حساب → قفل محصول `FOR SHARE` → timestamp → خواندن activation → تطبیق محصول/ACTIVE/عدم انقضای طبیعی → خواندن Grant جاری → درج/جانشینی/ابطال. Grant جدید همیشه به `activation_id` درخواستی گره می‌خورد و انقضای آن از انقضای activation بیشتر نمی‌شود.
+- یک timestamp پس از قفل‌ها گرفته و برای همهٔ نوشتن‌های همان عملیات بازاستفاده می‌شود؛ مقایسهٔ ترتیب زمان‌ها در PostgreSQL (`CAST(... AS TIMESTAMPTZ)`) انجام می‌شود، نه با مقایسهٔ رشته در C++.
+
+#### ناورداهای حفظ‌شده
+
+- ویرایش سقف شناسهٔ activation را تغییر نمی‌دهد و Grantهای قدیمی هرگز در دورهٔ activation جدید معتبر نمی‌شوند (Grant به activation قدیمی گره خورده است).
+- فعال‌سازی مجدد فقط برای انقضای طبیعی است؛ activation منقضی‌نشده به‌صورت ضمنی جابه‌جا نمی‌شود.
+- هر عملیات یک تراکنش است؛ هر شکست پس از بستن/جانشینی، کل عملیات را rollback می‌کند.
+
+#### آزمون‌های آماده‌شده (اجرانشده)
+
+- **Fake orchestration** (`tests/overdraft_policy_orchestration_test.cpp`): فعال‌سازی مجدد پس از انقضای طبیعی (بستن بدون تغییر `effective_to`، activation جدید، سقف روی activation جدید)؛ رد فعال‌سازی مجدد روی activation منقضی‌نشده (بدون جابه‌جایی)؛ ویرایش سقف با حفظ `activation_id` و supersede سقف جاری؛ rollback کامل روی شکست جانشینی Grant؛ رد ساخت Grant روی activation ابطال‌شده؛ ترتیب قفل حساب→محصول برای Grant و ترتیب قفل محصول برای عملیات محصول؛ رد ورودی نامعتبر پیش از شروع تراکنش؛ الزام انقضای Grant وقتی activation انقضا دارد.
+- **PostgreSQL واقعی** (`tests/overdraft_policy_postgres_test.cpp`): فعال‌سازی + ویرایش سقف + ساخت Grant؛ فعال‌سازی مجدد پس از انقضای طبیعی با fixture منقضی و تأیید اینکه Grant قدیمی معتبر نمی‌شود (`readWithdrawalOverdraftLimit` → `effectiveLimit="0"`, `grantId=0`)؛ rollback روی شکست جانشینی Grant (محدودیت scale نُه‌رقمی) با بازگشت Grant قدیمی به ACTIVE. این harness ردیف fixture می‌نویسد و فقط روی محصول/حساب اختصاصی و پس از تأیید اجرا می‌شود.
+
+#### اجرانشده‌ها / گام بعد
+
+- Migration 019 اعمال نشده؛ هیچ آزمون واقعی روی سه جدول جدید ممکن نیست.
+- Build و هیچ تست fake/واقعی اجرا نشده است؛ این‌ها verification gap هستند، نه ادعای پاس‌شدن.
+- مسیرهای ادمین برای ساخت activation/policy/grant همچنان ثبت‌نشده‌اند و این سرویس فقط از کد داخلی قابل فراخوانی است.
+- bypass نوشتن مستقیم با نقش مالک، ریسک باقی‌ماندهٔ پذیرفته‌شده و defer‌شده است.
+
+#### اصلاح ۱۸.۴۹ — گارد انقضای `editCap` و آزمون‌های تکمیلی (2026-11-30)
+
+- **اصلاح سرویس:** در `editCap` پس از قفل محصول و گرفتن `decisionTimestamp`، اگر activation با وضعیت ACTIVE ولی `effective_to <= decisionTimestamp` باشد، پیش از `readCurrentCap`/`supersedeCap`/`insertCap` با کد `OVERDRAFT_ACTIVATION_EXPIRED` رد می‌شود. مقایسه در PostgreSQL با دقت کامل انجام می‌شود و `effective_to == writer_ts` منقضی محسوب می‌شود.
+- **هم‌ترازی Migration 019:** گارد INSERT در `trg_pop_guard` علاوه بر ACTIVE بودن، رد می‌کند اگر `effective_to <= NEW.created_at`؛ یعنی همان writer timestamp سقف جدید. انقضا/ابطال/فعال‌سازی مجدد تغییر نکرد. fixtureهای تاریخی سقف با `created_at` پیش از انقضا همچنان مجازند.
+- **Fake:** دو سناریوی جدید برای `editCap` روی activation منقضی (کمتر از writer_ts و دقیقاً برابر) با assert نبود `supersedeCap`/`insertCap`، وجود rollback و نبود commit.
+- **PostgreSQL:** مورد `editCap` روی activation منقضی‌ـACTIVE که سقف اصلی را current نگه می‌دارد و نسخهٔ جدید نمی‌سازد؛ مورد `revokeActivation` سپس `activateProduct` با شناسهٔ جدید و عدم احیای Grant قدیمی؛ و مورد `replaceGrant` با ورودی معتبر که یک trigger موقت test-only باعث شکست INSERT پس از supersession می‌شود. در این مورد سرویس خودش rollback می‌کند و harness از یک اتصال مستقل، ACTIVE و بدون‌تغییر ماندن Grant اصلی و نبود Grant جانشین را تأیید می‌کند. مورد rollback دستی قبلی به‌عنوان بررسی سطح دیتابیس حفظ شد.
+- **اجرانشده‌ها:** هیچ Build/تست/PostgreSQL/SQL/Git اجرا نشد؛ در آن زمان Migration 019 اعمال‌نشده بود (بعداً توسط اپراتور اعمال و در برابر catalogها تأیید شد). trigger موقت مورد F نیازمند تأیید اپراتور برای اجرا روی دیتابیس توسعه است.
+
+#### آماده‌سازی آزمون‌های واقعی تکمیلی — گارد INSERT سقف، مسابقهٔ معکوس، سخت‌سازی entry point و شواهد runtime (2026-11-30)
+
+- **فایل‌های جدید:**
+  - `tests/overdraft_cap_insert_guard_postgres_test.cpp` — آزمون مستقیم گارد INSERT در `trg_pop_guard`، مستقل از `editCap`. fixture منقضی‌ـACTIVE بدون سقف جاری؛ INSERT معتبر با `created_at` برابر `effective_to`؛ انتظار خطای دقیق «cannot set a current cap on a naturally expired activation» و SQLSTATE `P0001`؛ تأیید نبود ردیف سقف پس از `ROLLBACK TO SAVEPOINT` در حالی که fixture فعال است؛ سپس rollback کل تراکنش. تنها اثر باقی‌مانده، پیشروی sequence هویت است (PostgreSQL آن را rollback نمی‌کند) و در خروجی چاپ می‌شود. هیچ DDL انجام نمی‌دهد و هرگز COMMIT نمی‌کند.
+  - `tests/withdrawal_overdraft_race_reverse_test.cpp` — ترتیب معکوس مسابقه: reader ابتدا قفل حساب `FOR UPDATE` و گیت محصول `FOR SHARE OF p` را می‌گیرد، یک timestamp می‌گیرد و سیاست را می‌خواند؛ بدون activation/policy/grant و `effectiveLimit="0"`. writer در thread جدا روی `product FOR UPDATE` مسدود می‌شود؛ coordinator با polling محدودِ `pg_locks` (deadline) انتظار واقعی writer را مشاهده می‌کند، نه فقط sleep. سپس reader rollback می‌کند و writer پس از آزادسازی قفل activation+cap را commit می‌کند و coordinator آن‌ها را تأیید می‌کند. ردیف‌های activation+policy کامیت‌شده باقی می‌مانند و id آن‌ها چاپ می‌شود.
+  - `docs/WITHDRAWAL_SAVEPOINT_RUNTIME_EVIDENCE.md` — راهنمای جمع‌آوری شواهد runtime برای ترتیب `ROLLBACK TO SAVEPOINT → RELEASE SAVEPOINT` پیش از `COMMIT`: گزینهٔ logging محدود به role/database روی target دورریختنیِ approved (با revert فوری)، یا فیلتر wire-protocol محلی که فقط دستورات transaction-control را ثبت می‌کند. روی دیتابیس اصلی هیچ روش approved نیست؛ بنابراین ادعای ترتیب Savepoint همچنان **UNVERIFIED** است و از source review یا وضعیت نهایی ردیف‌ها استنتاج نمی‌شود.
+- **فایل اصلاح‌شده:** `tests/overdraft_policy_postgres_test.cpp` — `--host/--port/--db/--user` و fixtureها الزامی شدند و پیش‌فرض `localhost/corebanking` حذف شد. Case F (trigger/function موقت روی `public.account_overdraft_grant`) فقط با `--enable-case-f` اجرا می‌شود و اگر `--db` برابر `corebanking` باشد صریحاً رد می‌شود؛ در invocation عادی skip می‌شود.
+- **تغییرنکرده‌ها:** Migration 019، کد تولیدی، `tests/withdrawal_overdraft_race_test.cpp` و `tests/withdrawal_overdraft_acceptance.sh` دست‌نخورده‌اند. هیچ database object نصب/جایگزین/حذف نشد.
+- **اجرانشده‌ها:** هیچ Build، اجرای تست، اتصال به PostgreSQL، SQL، اجرای برنامه، HTTP/مالی یا Git اجرا نشد. همهٔ موارد فوق prepared-not-run هستند.
+
+### 18.50 Closeout مستندات اضافه‌برداشت فقط‌برداشت — 2026-12-01
+
+این بخش یک یادداشت closeout است و رکوردهای مرحله‌های قبلی را بازنویسی نمی‌کند. جمله‌های «اعمال‌نشده» یا «Build/تست اجرا نشد» در بخش‌های 18.48 و 18.49 وضعیت همان مرحله‌ها را ثبت می‌کنند؛ وضعیت نهایی در این بخش آمده است.
+
+- **مبنا:** HEAD `3f254818709b428ee68bfd8b27975c4f3978b68c`؛ در این closeout فقط مستندات به‌روزرسانی شد و هیچ فایل کد، Migration، تست، Seed یا داده تغییر نکرد.
+- **Build و تست‌های fake:** Build برنامه و هر چهار مجموعهٔ تست fake (Withdrawal/Deposit/Reversal/OverdraftPolicy) پاس شدند.
+- **Migration 019:** روی دیتابیس توسعه اعمال و در برابر catalogها تأیید شد. روی هر target دیگر، Migration 019 باید پیش از استقرار کد خوانندهٔ جدول‌های `product_overdraft_activation`/`product_overdraft_policy`/`account_overdraft_grant` اعمال شود.
+- **Harnessهای PostgreSQL:** هر چهار harness (`overdraft_cap_insert_guard_postgres_test`، `overdraft_policy_postgres_test`، `withdrawal_overdraft_race_test`، `withdrawal_overdraft_race_reverse_test`) کامپایل شدند ولی اجرا نشدند.
+- **Seed و fixture:** `database/seeds/withdrawal_overdraft_fixtures.sql` آماده شد ولی اعمال نشد؛ هیچ حساب fixture افتتاح نشد. این seed فقط چهار محصول و چهار نگاشت محصول→سرفصل می‌سازد و حساب، مانده، Grant، Rule یا درخواست HTTP نمی‌سازد.
+- **HTTP و Savepoint:** HTTP acceptance اجرا نشد. ترتیب واقعی دستورهای Savepoint (`ROLLBACK TO SAVEPOINT` سپس `RELEASE SAVEPOINT` پیش از `COMMIT`) همچنان **UNVERIFIED** است؛ assertionهای وضعیت نهایی ردیف‌ها فقط اثر را نشان می‌دهند و ترتیب دستورها را اثبات نمی‌کنند.
+- **Schema snapshot:** `database/CURRENT_SCHEMA.sql` تغییر نکرده و سه جدول Migration 019 را شامل نمی‌شود.
+- **مسیرهای به‌تعویق‌افتاده:** `tests/withdrawal_overdraft_race_test.cpp` به‌خاطر target پیش‌فرض نوشتنی (`localhost`/`corebanking`) و `tests/withdrawal_overdraft_acceptance.sh` به‌خاطر `BASE_URL` پیش‌فرض `http://localhost:8080` و ارسال درخواست نوشتنی بدون target صریح و opt-in، دست‌نخورده و خارج از هر دو commit باقی می‌مانند. این فایل‌ها حذف یا جابه‌جا نشدند.
+
 ## 19. قاعده پایانی تاریخچه
 
 History شاهد اتفاقات گذشته است. برای هر نتیجه، محیط و محدوده آزمون مشخص شود. اگر کاربر وضعیت جدیدی از تست تأیید کرد، وضعیت خلاصه باید به‌روز شود، ولی نباید جزئیات نامشخص مانند نام دیتابیس، پاسخ HTTP یا خروجی SQL حدس زده شود.
