@@ -233,6 +233,52 @@ public:
         return true;
     }
 
+    bool lockWithdrawalProductGate(qint64, OperationError*) override
+    {
+        log.add(QStringLiteral("balances.lockProductGate"));
+        return productGateLocked;
+    }
+
+    bool captureWithdrawalDecisionTimestamp(
+        QString* timestamp,
+        OperationError*) override
+    {
+        log.add(QStringLiteral("balances.captureDecisionTimestamp"));
+        if (timestampFailed)
+            return false;
+        *timestamp = QStringLiteral("2026-11-30 09:30:00.123456+00");
+        return true;
+    }
+
+    WithdrawalOverdraftLimitResult readWithdrawalOverdraftLimit(
+        qint64,
+        qint64 productId,
+        const QString& decisionTimestamp) override
+    {
+        log.add(QStringLiteral("balances.readOverdraftLimit"));
+        lastOverdraftProductId = productId;
+        lastDecisionTimestamp = decisionTimestamp;
+
+        WithdrawalOverdraftLimitResult result;
+        if (overdraftLimitReadFailed)
+        {
+            result.status = WithdrawalOverdraftLimitResult::Status::Failed;
+            result.error.code = PersistenceErrorCode::QueryFailed;
+            result.error.message =
+                QStringLiteral("Withdrawal overdraft policy could not be read");
+            return result;
+        }
+
+        result.status = WithdrawalOverdraftLimitResult::Status::Resolved;
+        result.activationId = activationId;
+        result.policyId = policyId;
+        result.grantId = grantId;
+        result.productCap = productCap;
+        result.grantCap = grantCap;
+        result.effectiveLimit = effectiveOverdraftLimit;
+        return result;
+    }
+
     BalanceSnapshotResult loadLockedAccountSnapshot(qint64) override
     {
         log.add(QStringLiteral("balances.snapshot"));
@@ -281,9 +327,10 @@ public:
         const QString&,
         const QString&,
         const QString&,
-        const QString&) override
+        const QString& effectiveOverdraftLimit) override
     {
         log.add(QStringLiteral("balances.checkFunds"));
+        lastFundsLimit = effectiveOverdraftLimit;
 
         WithdrawalFundsResult result;
         result.status = fundsStatus;
@@ -294,18 +341,32 @@ public:
         qint64,
         const QString& amount,
         const QString&,
-        const QString&,
+        const QString& effectiveOverdraftLimit,
         OperationError*) override
     {
         lastWithdrawalAmount = amount;
+        lastDecrementLimit = effectiveOverdraftLimit;
         log.add(QStringLiteral("balances.applyWithdrawal"));
         return true;
     }
 
     bool snapshotFailed = false;
+    bool productGateLocked = true;
+    bool timestampFailed = false;
+    bool overdraftLimitReadFailed = false;
     WithdrawalFundsStatus fundsStatus =
         WithdrawalFundsStatus::WithinDepositFunds;
+    qint64 activationId = 0;
+    qint64 policyId = 0;
+    qint64 grantId = 0;
+    QString productCap;
+    QString grantCap;
+    QString effectiveOverdraftLimit = QStringLiteral("0");
     QString lastWithdrawalAmount;
+    QString lastFundsLimit;
+    QString lastDecrementLimit;
+    QString lastDecisionTimestamp;
+    qint64 lastOverdraftProductId = 0;
     CallLog& log;
 };
 
@@ -357,6 +418,41 @@ public:
         result.status = LedgerBalanceLockResult::Status::Locked;
         result.lockedCount = 2;
         return result;
+    }
+
+    WithdrawalLedgerCapacityResult checkWithdrawalLedgerCapacity(
+        qint64,
+        const QString&) override
+    {
+        log.add(QStringLiteral("journals.checkWithdrawalCapacity"));
+
+        WithdrawalLedgerCapacityResult result;
+        result.status = capacityStatus;
+        if (result.status == WithdrawalLedgerCapacityResult::Status::Failed)
+        {
+            result.error.code = PersistenceErrorCode::QueryFailed;
+            result.error.message =
+                QStringLiteral("Withdrawal ledger capacity check failed");
+        }
+        return result;
+    }
+
+    bool beginWithdrawalLedgerSavepoint(OperationError*) override
+    {
+        log.add(QStringLiteral("journals.beginLedgerSavepoint"));
+        return true;
+    }
+
+    bool rollbackWithdrawalLedgerSavepoint(OperationError*) override
+    {
+        log.add(QStringLiteral("journals.rollbackLedgerSavepoint"));
+        return true;
+    }
+
+    bool releaseWithdrawalLedgerSavepoint(OperationError*) override
+    {
+        log.add(QStringLiteral("journals.releaseLedgerSavepoint"));
+        return true;
     }
 
     JournalCreateResult createDraft(
@@ -468,6 +564,8 @@ public:
     }
 
     bool postFailed = false;
+    WithdrawalLedgerCapacityResult::Status capacityStatus =
+        WithdrawalLedgerCapacityResult::Status::WithinLimit;
     CallLog& log;
 };
 
@@ -678,6 +776,15 @@ void testSuccessfulWithdrawalOrder()
           "successful withdrawal passes the amount to balance update");
     check(factory.transactions.lastSourceAmount == QStringLiteral("1.25"),
           "successful withdrawal records the source entry amount");
+    check(factory.balances.lastFundsLimit == QStringLiteral("0"),
+          "successful withdrawal uses the resolved overdraft limit for the funds decision");
+    check(factory.balances.lastDecrementLimit == QStringLiteral("0"),
+          "successful withdrawal uses the resolved overdraft limit for the balance update");
+    check(factory.balances.lastOverdraftProductId == 2,
+          "successful withdrawal reads the policy for the account product");
+    check(factory.balances.lastDecisionTimestamp ==
+              QStringLiteral("2026-11-30 09:30:00.123456+00"),
+          "successful withdrawal reuses the captured decision timestamp");
 
     checkOrder(
         factory.log,
@@ -689,13 +796,19 @@ void testSuccessfulWithdrawalOrder()
             QStringLiteral("transactions.createInitiated"),
             QStringLiteral("transactions.updateStatus.PROCESSING"),
             QStringLiteral("accounts.lockRow"),
+            QStringLiteral("balances.lockProductGate"),
+            QStringLiteral("balances.captureDecisionTimestamp"),
             QStringLiteral("balances.lockRow"),
             QStringLiteral("holds.lockRows"),
             QStringLiteral("balances.snapshot"),
+            QStringLiteral("balances.readOverdraftLimit"),
             QStringLiteral("balances.checkFunds"),
             QStringLiteral("journals.findSettlement"),
+            QStringLiteral("journals.beginLedgerSavepoint"),
             QStringLiteral("journals.ensureLedger"),
             QStringLiteral("journals.lockLedger"),
+            QStringLiteral("journals.checkWithdrawalCapacity"),
+            QStringLiteral("journals.releaseLedgerSavepoint"),
             QStringLiteral("transactions.appendSourceEntry"),
             QStringLiteral("journals.createDraft"),
             QStringLiteral("journals.createWithdrawalEntries"),
@@ -761,7 +874,7 @@ void testInsufficientFundsAreRejectedAndCommitted()
           "insufficient funds commit the rejection");
 }
 
-void testOverdraftCapacityIsRejectedAsNotConfigured()
+void testOverdraftCapacityIsAllowed()
 {
     FakeUnitOfWorkFactory factory;
     factory.balances.fundsStatus =
@@ -772,12 +885,171 @@ void testOverdraftCapacityIsRejectedAsNotConfigured()
         service.withdraw(10, QStringLiteral("1.25"),
                          QStringLiteral("test"), QStringLiteral("key-3"));
 
+    check(result.status == WithdrawalResult::Status::Completed,
+          "overdraft-capacity withdrawal completes");
+    check(factory.log.indexOf(QStringLiteral("journals.checkWithdrawalCapacity")) >= 0,
+          "overdraft-capacity withdrawal checks the shared ledger");
+    check(factory.log.indexOf(QStringLiteral("balances.applyWithdrawal")) >= 0,
+          "overdraft-capacity withdrawal updates the balance");
+    check(factory.log.indexOf(QStringLiteral("uow.commit")) >= 0,
+          "overdraft-capacity withdrawal commits");
+}
+
+void testPolicyEffectiveLimitIsExactAndUsedEverywhere()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.balances.fundsStatus =
+        WithdrawalFundsStatus::WithinOverdraftCapacity;
+    factory.balances.activationId = 31;
+    factory.balances.policyId = 77;
+    factory.balances.grantId = 5;
+    factory.balances.productCap = QStringLiteral("500.00000000");
+    factory.balances.grantCap = QStringLiteral("100.12345678");
+    factory.balances.effectiveOverdraftLimit = QStringLiteral("100.12345678");
+
+    WithdrawalService service(factory, QStringLiteral("10100101"));
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"), QStringLiteral("key-policy"));
+
+    check(result.status == WithdrawalResult::Status::Completed,
+          "policy-limit withdrawal completes");
+    check(factory.balances.lastFundsLimit == QStringLiteral("100.12345678"),
+          "policy limit is passed exactly to the funds decision");
+    check(factory.balances.lastDecrementLimit == QStringLiteral("100.12345678"),
+          "policy limit is passed exactly to the balance update");
+}
+
+void testMissingGrantFallsBackToZero()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.balances.fundsStatus =
+        WithdrawalFundsStatus::WithinOverdraftCapacity;
+    factory.balances.activationId = 31;
+    factory.balances.policyId = 77;
+    factory.balances.grantId = 0;
+    factory.balances.productCap = QStringLiteral("500.00000000");
+    factory.balances.effectiveOverdraftLimit = QStringLiteral("0");
+
+    WithdrawalService service(factory, QStringLiteral("10100101"));
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"), QStringLiteral("key-nogrant"));
+
+    check(result.status == WithdrawalResult::Status::Completed,
+          "no-grant withdrawal still runs with a zero limit");
+    check(factory.balances.lastFundsLimit == QStringLiteral("0"),
+          "no valid grant falls back to an effective limit of zero");
+    check(factory.balances.lastDecrementLimit == QStringLiteral("0"),
+          "no-grant balance update uses a zero limit");
+}
+
+void testOverdraftPolicyReadFailureRollsBack()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.balances.overdraftLimitReadFailed = true;
+
+    WithdrawalService service(factory, QStringLiteral("10100101"));
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"), QStringLiteral("key-policy-fail"));
+
+    check(result.status == WithdrawalResult::Status::Failed,
+          "policy read failure is reported");
+    check(result.code == QStringLiteral("OVERDRAFT_POLICY_READ_FAILED"),
+          "policy read failure keeps its API code");
+    check(factory.log.indexOf(QStringLiteral("balances.checkFunds")) < 0,
+          "policy read failure stops before the funds check");
+    check(factory.log.indexOf(QStringLiteral("uow.rollback")) >= 0,
+          "policy read failure rolls back");
+    check(factory.log.indexOf(QStringLiteral("uow.commit")) < 0,
+          "policy read failure does not commit");
+}
+
+void testProductGateFailureRollsBack()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.balances.productGateLocked = false;
+
+    WithdrawalService service(factory, QStringLiteral("10100101"));
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"), QStringLiteral("key-gate-fail"));
+
+    check(result.status == WithdrawalResult::Status::Failed,
+          "product gate failure is reported");
+    check(result.code == QStringLiteral("PRODUCT_GATE_LOCK_FAILED"),
+          "product gate failure keeps its API code");
+    check(factory.log.indexOf(QStringLiteral("balances.captureDecisionTimestamp")) < 0,
+          "product gate failure stops before the decision timestamp");
+    check(factory.log.indexOf(QStringLiteral("uow.rollback")) >= 0,
+          "product gate failure rolls back");
+}
+
+void testDecisionTimestampFailureRollsBack()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.balances.timestampFailed = true;
+
+    WithdrawalService service(factory, QStringLiteral("10100101"));
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"), QStringLiteral("key-ts-fail"));
+
+    check(result.status == WithdrawalResult::Status::Failed,
+          "decision timestamp failure is reported");
+    check(result.code == QStringLiteral("DECISION_TIMESTAMP_FAILED"),
+          "decision timestamp failure keeps its API code");
+    check(factory.log.indexOf(QStringLiteral("balances.lockRow")) < 0,
+          "decision timestamp failure stops before the balance lock");
+    check(factory.log.indexOf(QStringLiteral("uow.rollback")) >= 0,
+          "decision timestamp failure rolls back");
+}
+
+void testLedgerZeroCrossingIsRejectedWithoutFinancialEffect()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.balances.fundsStatus =
+        WithdrawalFundsStatus::WithinOverdraftCapacity;
+    factory.journals.capacityStatus =
+        WithdrawalLedgerCapacityResult::Status::WouldCrossZero;
+
+    WithdrawalService service(factory, QStringLiteral("10100101"));
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"), QStringLiteral("key-zero"));
+
     check(result.status == WithdrawalResult::Status::Rejected,
-          "overdraft-capacity withdrawal is rejected");
-    check(result.code == QStringLiteral("OVERDRAFT_SETTLEMENT_NOT_CONFIGURED"),
-          "overdraft-capacity withdrawal keeps its API code");
+          "zero-crossing withdrawal is rejected");
+    check(result.code == QStringLiteral("OVERDRAFT_LEDGER_ZERO_CROSSING"),
+          "zero-crossing withdrawal keeps its distinct API code");
+    check(factory.log.indexOf(QStringLiteral("transactions.appendSourceEntry")) < 0,
+          "zero-crossing withdrawal does not create a source entry");
+    check(factory.log.indexOf(QStringLiteral("journals.createDraft")) < 0,
+          "zero-crossing withdrawal does not create a journal");
     check(factory.log.indexOf(QStringLiteral("balances.applyWithdrawal")) < 0,
-          "overdraft-capacity withdrawal does not update the balance");
+          "zero-crossing withdrawal does not update the balance");
+    check(factory.log.indexOf(QStringLiteral("journals.applyWithdrawalLedgerDeltas")) < 0,
+          "zero-crossing withdrawal does not update the ledger");
+    check(factory.log.indexOf(QStringLiteral("transactions.updateStatus.REJECTED")) >= 0,
+          "zero-crossing withdrawal persists a rejection");
+    check(factory.log.indexOf(QStringLiteral("journals.rollbackLedgerSavepoint")) >= 0,
+          "zero-crossing withdrawal rolls back the ledger savepoint");
+    check(factory.log.indexOf(QStringLiteral("journals.releaseLedgerSavepoint")) < 0,
+          "zero-crossing withdrawal does not release the ledger savepoint");
+    // Fake orchestration only: the fake logs one event per method. The real
+    // PostgreSQL sequence inside JournalRepository::rollbackWithdrawalLedgerSavepoint
+    // is ROLLBACK TO SAVEPOINT withdrawal_ledger_guard, then RELEASE SAVEPOINT
+    // withdrawal_ledger_guard, and it must run before the REJECTED transaction
+    // is committed.
+    check(factory.log.indexOf(QStringLiteral("journals.rollbackLedgerSavepoint")) <
+              factory.log.indexOf(QStringLiteral("transactions.updateStatus.REJECTED")),
+          "zero-crossing rolls back the savepoint before persisting REJECTED");
+    check(factory.log.indexOf(QStringLiteral("transactions.updateStatus.REJECTED")) <
+              factory.log.indexOf(QStringLiteral("uow.commit")),
+          "zero-crossing commits REJECTED after the savepoint rollback");
+    check(factory.log.indexOf(QStringLiteral("uow.commit")) >= 0,
+          "zero-crossing withdrawal commits the rejection");
 }
 
 void testJournalPostFailureRollsBackBeforeCommit()
@@ -902,7 +1174,13 @@ int main()
     testSuccessfulWithdrawalOrder();
     testReplayDoesNotTouchAccountOrBalance();
     testInsufficientFundsAreRejectedAndCommitted();
-    testOverdraftCapacityIsRejectedAsNotConfigured();
+    testOverdraftCapacityIsAllowed();
+    testPolicyEffectiveLimitIsExactAndUsedEverywhere();
+    testMissingGrantFallsBackToZero();
+    testOverdraftPolicyReadFailureRollsBack();
+    testProductGateFailureRollsBack();
+    testDecisionTimestampFailureRollsBack();
+    testLedgerZeroCrossingIsRejectedWithoutFinancialEffect();
     testJournalPostFailureRollsBackBeforeCommit();
     testUnavailableConnectionStopsBeforeUnitOfWork();
     testLossyNumericAmountIsRejectedBeforeUnitOfWork();

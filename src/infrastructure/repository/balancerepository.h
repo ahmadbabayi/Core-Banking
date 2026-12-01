@@ -15,6 +15,22 @@ public:
         OperationError* error
     ) override;
 
+    bool lockWithdrawalProductGate(
+        qint64 accountId,
+        OperationError* error
+    ) override;
+
+    bool captureWithdrawalDecisionTimestamp(
+        QString* timestamp,
+        OperationError* error
+    ) override;
+
+    WithdrawalOverdraftLimitResult readWithdrawalOverdraftLimit(
+        qint64 accountId,
+        qint64 productId,
+        const QString& decisionTimestamp
+    ) override;
+
     BalanceSnapshotResult loadLockedAccountSnapshot(
         qint64 accountId
     ) override;

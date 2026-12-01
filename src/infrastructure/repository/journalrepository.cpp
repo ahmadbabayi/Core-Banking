@@ -176,6 +176,106 @@ LedgerBalanceLockResult JournalRepository::lockLedgerBalanceRows(
     return result;
 }
 
+WithdrawalLedgerCapacityResult JournalRepository::checkWithdrawalLedgerCapacity(
+    qint64 customerLedgerAccountId,
+    const QString& amount)
+{
+    WithdrawalLedgerCapacityResult result;
+
+    // The comparison is evaluated by PostgreSQL in NUMERIC so the decision
+    // never passes through a floating-point conversion. A liability ledger
+    // must keep debit_total - credit_total <= 0 after the new debit.
+    QSqlQuery query(db);
+    query.prepare(
+        QStringLiteral(
+            "SELECT ((debit_total + CAST(:amount AS NUMERIC)) - credit_total) <= 0, "
+            "       debit_total - credit_total "
+            "FROM ledger_account_balance "
+            "WHERE ledger_account_id = :ledger_account_id"));
+
+    query.bindValue(QStringLiteral(":amount"), amount);
+    query.bindValue(
+        QStringLiteral(":ledger_account_id"), customerLedgerAccountId);
+
+    if (!query.exec())
+    {
+        result.status = WithdrawalLedgerCapacityResult::Status::Failed;
+        result.error.code = PersistenceErrorCode::QueryFailed;
+        result.error.message =
+            QStringLiteral("Withdrawal ledger capacity check failed");
+        return result;
+    }
+
+    if (!query.next())
+    {
+        result.status = WithdrawalLedgerCapacityResult::Status::NotFound;
+        result.error.code = PersistenceErrorCode::InvalidState;
+        result.error.message =
+            QStringLiteral("Customer ledger balance row is missing");
+        return result;
+    }
+
+    result.currentBalance = query.value(1).toString();
+    result.status = query.value(0).toBool()
+        ? WithdrawalLedgerCapacityResult::Status::WithinLimit
+        : WithdrawalLedgerCapacityResult::Status::WouldCrossZero;
+    return result;
+}
+
+bool JournalRepository::beginWithdrawalLedgerSavepoint(OperationError* error)
+{
+    QSqlQuery query(db);
+    if (!query.exec(QStringLiteral("SAVEPOINT withdrawal_ledger_guard")))
+    {
+        setError(
+            error,
+            PersistenceErrorCode::QueryFailed,
+            QStringLiteral("Withdrawal ledger savepoint could not be created"));
+        return false;
+    }
+    return true;
+}
+
+bool JournalRepository::rollbackWithdrawalLedgerSavepoint(OperationError* error)
+{
+    QSqlQuery rollback(db);
+    if (!rollback.exec(
+            QStringLiteral("ROLLBACK TO SAVEPOINT withdrawal_ledger_guard")))
+    {
+        setError(
+            error,
+            PersistenceErrorCode::QueryFailed,
+            QStringLiteral("Withdrawal ledger savepoint could not be rolled back"));
+        return false;
+    }
+
+    QSqlQuery release(db);
+    if (!release.exec(
+            QStringLiteral("RELEASE SAVEPOINT withdrawal_ledger_guard")))
+    {
+        setError(
+            error,
+            PersistenceErrorCode::QueryFailed,
+            QStringLiteral("Withdrawal ledger savepoint could not be released"));
+        return false;
+    }
+    return true;
+}
+
+bool JournalRepository::releaseWithdrawalLedgerSavepoint(OperationError* error)
+{
+    QSqlQuery query(db);
+    if (!query.exec(QStringLiteral("RELEASE SAVEPOINT withdrawal_ledger_guard")))
+    {
+        setError(
+            error,
+            PersistenceErrorCode::QueryFailed,
+            QStringLiteral("Withdrawal ledger savepoint could not be released"));
+        return false;
+    }
+    return true;
+}
+
 JournalCreateResult JournalRepository::createDraft(
     qint64 transactionId,
     const QString& description,

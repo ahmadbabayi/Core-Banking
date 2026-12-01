@@ -38,6 +38,28 @@ struct WithdrawalFundsResult
     OperationError error;
 };
 
+// Withdrawal-only overdraft policy. The effective limit is the LEAST of the
+// product cap and the account's current, valid grant; if there is no active
+// activation or no valid grant the limit is exactly "0". All values are exact
+// decimal strings (never routed through a floating-point conversion).
+struct WithdrawalOverdraftLimitResult
+{
+    enum class Status
+    {
+        Resolved,
+        Failed
+    };
+
+    Status status = Status::Failed;
+    qint64 activationId = 0;
+    qint64 policyId = 0;
+    qint64 grantId = 0;
+    QString productCap;
+    QString grantCap;
+    QString effectiveLimit = QStringLiteral("0");
+    OperationError error;
+};
+
 enum class BalanceSnapshotStatus
 {
     Found,
@@ -60,6 +82,37 @@ public:
     virtual bool lockAccountBalanceRow(
         qint64 accountId,
         OperationError* error
+    ) = 0;
+
+    // Withdrawal-only product gate. Must be called after the account row has
+    // been locked FOR UPDATE and before the balance/hold locks. It locks the
+    // account's product row FOR SHARE so a concurrent product change (which
+    // takes product FOR UPDATE) cannot commit between the gate and the policy
+    // read. A missing account/product locks nothing and is not an error here;
+    // the snapshot load reports the missing state.
+    virtual bool lockWithdrawalProductGate(
+        qint64 accountId,
+        OperationError* error
+    ) = 0;
+
+    // Takes exactly one database statement timestamp, in its own statement,
+    // after the withdrawal gates are held. The returned text keeps microsecond
+    // precision and is bound back as a TIMESTAMPTZ so every overdraft policy
+    // predicate in one withdrawal uses the same instant.
+    virtual bool captureWithdrawalDecisionTimestamp(
+        QString* timestamp,
+        OperationError* error
+    ) = 0;
+
+    // READ COMMITTED policy read, in a statement separate from the gate
+    // acquisition. Resolves the product activation + current cap together with
+    // the account's current, valid grant for the given decision timestamp. When
+    // there is no active activation/policy, or no valid grant, the effective
+    // limit is exactly "0". A database error is reported as Failed.
+    virtual WithdrawalOverdraftLimitResult readWithdrawalOverdraftLimit(
+        qint64 accountId,
+        qint64 productId,
+        const QString& decisionTimestamp
     ) = 0;
 
     virtual BalanceSnapshotResult loadLockedAccountSnapshot(

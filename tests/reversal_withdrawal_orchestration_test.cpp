@@ -363,6 +363,29 @@ public:
         return true;
     }
 
+    bool lockWithdrawalProductGate(qint64, OperationError*) override
+    {
+        return true;
+    }
+
+    bool captureWithdrawalDecisionTimestamp(
+        QString* timestamp,
+        OperationError*) override
+    {
+        *timestamp = QStringLiteral("2026-11-30 09:30:00.123456+00");
+        return true;
+    }
+
+    WithdrawalOverdraftLimitResult readWithdrawalOverdraftLimit(
+        qint64,
+        qint64,
+        const QString&) override
+    {
+        WithdrawalOverdraftLimitResult result;
+        result.status = WithdrawalOverdraftLimitResult::Status::Resolved;
+        return result;
+    }
+
     BalanceSnapshotResult loadLockedAccountSnapshot(qint64) override
     {
         log.add(QStringLiteral("balances.snapshot"));
@@ -475,6 +498,30 @@ public:
         result.status = LedgerBalanceLockResult::Status::Locked;
         result.lockedCount = 2;
         return result;
+    }
+
+    WithdrawalLedgerCapacityResult checkWithdrawalLedgerCapacity(
+        qint64,
+        const QString&) override
+    {
+        WithdrawalLedgerCapacityResult result;
+        result.status = WithdrawalLedgerCapacityResult::Status::WithinLimit;
+        return result;
+    }
+
+    bool beginWithdrawalLedgerSavepoint(OperationError*) override
+    {
+        return true;
+    }
+
+    bool rollbackWithdrawalLedgerSavepoint(OperationError*) override
+    {
+        return true;
+    }
+
+    bool releaseWithdrawalLedgerSavepoint(OperationError*) override
+    {
+        return true;
     }
 
     JournalCreateResult createDraft(qint64, const QString&, OperationError*) override

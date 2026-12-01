@@ -31,6 +31,15 @@ public:
         qint64 settlementLedgerAccountId
     ) override;
 
+    WithdrawalLedgerCapacityResult checkWithdrawalLedgerCapacity(
+        qint64 customerLedgerAccountId,
+        const QString& amount
+    ) override;
+
+    bool beginWithdrawalLedgerSavepoint(OperationError* error) override;
+    bool rollbackWithdrawalLedgerSavepoint(OperationError* error) override;
+    bool releaseWithdrawalLedgerSavepoint(OperationError* error) override;
+
     JournalCreateResult createDraft(
         qint64 transactionId,
         const QString& description,

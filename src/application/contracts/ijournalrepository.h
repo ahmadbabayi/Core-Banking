@@ -34,6 +34,24 @@ struct LedgerBalanceLockResult
     OperationError error;
 };
 
+// Withdrawal-only guard: the customer deposit ledger is a liability, so its
+// posted balance (debit_total - credit_total) must stay non-positive. This
+// check is evaluated by PostgreSQL in NUMERIC after the ledger row is locked.
+struct WithdrawalLedgerCapacityResult
+{
+    enum class Status
+    {
+        WithinLimit,
+        WouldCrossZero,
+        NotFound,
+        Failed
+    };
+
+    Status status = Status::Failed;
+    QString currentBalance;
+    OperationError error;
+};
+
 struct JournalCreateResult
 {
     enum class Status
@@ -136,6 +154,21 @@ public:
         qint64 customerLedgerAccountId,
         qint64 settlementLedgerAccountId
     ) = 0;
+
+    // Must be called only after lockLedgerBalanceRows() has locked the
+    // customer ledger row. The amount is applied as an additional debit.
+    virtual WithdrawalLedgerCapacityResult checkWithdrawalLedgerCapacity(
+        qint64 customerLedgerAccountId,
+        const QString& amount
+    ) = 0;
+
+    // Withdrawal-only savepoint around ensureLedgerBalanceRows() and
+    // lockLedgerBalanceRows(). If the withdrawal is rejected, rolling back to
+    // this savepoint removes any ledger rows created for that attempt, so a
+    // rejection commits only the REJECTED transaction.
+    virtual bool beginWithdrawalLedgerSavepoint(OperationError* error) = 0;
+    virtual bool rollbackWithdrawalLedgerSavepoint(OperationError* error) = 0;
+    virtual bool releaseWithdrawalLedgerSavepoint(OperationError* error) = 0;
 
     virtual JournalCreateResult createDraft(
         qint64 transactionId,

@@ -53,6 +53,146 @@ bool BalanceRepository::lockAccountBalanceRow(
     return true;
 }
 
+bool BalanceRepository::lockWithdrawalProductGate(
+    qint64 accountId,
+    OperationError* error)
+{
+    // Locks only the product row (FOR SHARE OF p); the account row is already
+    // locked FOR UPDATE by the caller. A product change takes product FOR
+    // UPDATE, so it conflicts with this gate and cannot commit between the gate
+    // and the policy read.
+    QSqlQuery query(db);
+    query.prepare(
+        QStringLiteral(
+            "SELECT p.id FROM account a "
+            "JOIN product p ON p.id = a.product_id "
+            "WHERE a.id = :account_id FOR SHARE OF p"));
+
+    query.bindValue(QStringLiteral(":account_id"), accountId);
+
+    if (!query.exec())
+    {
+        setError(
+            error,
+            PersistenceErrorCode::QueryFailed,
+            QStringLiteral("Withdrawal product gate lock failed"));
+        return false;
+    }
+
+    while (query.next())
+    {
+    }
+
+    return true;
+}
+
+bool BalanceRepository::captureWithdrawalDecisionTimestamp(
+    QString* timestamp,
+    OperationError* error)
+{
+    // statement_timestamp() advances per statement; formatting with US keeps
+    // full microsecond precision and the trailing offset makes the text an
+    // unambiguous TIMESTAMPTZ literal when it is cast back.
+    QSqlQuery query(db);
+
+    if (!query.exec(
+            QStringLiteral(
+                "SELECT to_char(statement_timestamp() AT TIME ZONE 'UTC', "
+                "'YYYY-MM-DD HH24:MI:SS.US') || '+00'")))
+    {
+        setError(
+            error,
+            PersistenceErrorCode::QueryFailed,
+            QStringLiteral("Withdrawal decision timestamp could not be captured"));
+        return false;
+    }
+
+    if (!query.next())
+    {
+        setError(
+            error,
+            PersistenceErrorCode::InvalidState,
+            QStringLiteral("Withdrawal decision timestamp could not be captured"));
+        return false;
+    }
+
+    *timestamp = query.value(0).toString();
+    return true;
+}
+
+WithdrawalOverdraftLimitResult BalanceRepository::readWithdrawalOverdraftLimit(
+    qint64 accountId,
+    qint64 productId,
+    const QString& decisionTimestamp)
+{
+    WithdrawalOverdraftLimitResult result;
+
+    // The effective limit is computed by PostgreSQL as an exact NUMERIC and
+    // returned as text, so no value passes through a floating-point type.
+    QSqlQuery query(db);
+    query.prepare(
+        QStringLiteral(
+            "SELECT act.id, p.id, g.id, "
+            "       p.limit_amount::text, "
+            "       g.limit_amount::text, "
+            "       (CASE WHEN g.id IS NULL THEN 0::numeric "
+            "             ELSE LEAST(p.limit_amount, g.limit_amount) END)::text "
+            "  FROM product_overdraft_activation act "
+            "  JOIN product_overdraft_policy p "
+            "    ON p.activation_id = act.id AND p.superseded_at IS NULL "
+            "  LEFT JOIN account_overdraft_grant g "
+            "    ON g.account_id = :account_id "
+            "   AND g.activation_id = act.id "
+            "   AND g.state = 'ACTIVE' "
+            "   AND g.effective_from <= CAST(:decision_ts_grant_from AS TIMESTAMPTZ) "
+            "   AND (g.effective_to IS NULL OR g.effective_to > CAST(:decision_ts_grant_to AS TIMESTAMPTZ)) "
+            "   AND (g.revoked_at   IS NULL OR g.revoked_at   > CAST(:decision_ts_grant_revoked AS TIMESTAMPTZ)) "
+            " WHERE act.product_id = :product_id "
+            "   AND act.status = 'ACTIVE' "
+            "   AND act.effective_from <= CAST(:decision_ts_act_from AS TIMESTAMPTZ) "
+            "   AND (act.effective_to IS NULL OR act.effective_to > CAST(:decision_ts_act_to AS TIMESTAMPTZ)) "
+            "   AND (act.revoked_at   IS NULL OR act.revoked_at   > CAST(:decision_ts_act_revoked AS TIMESTAMPTZ))"));
+
+    query.bindValue(QStringLiteral(":account_id"), accountId);
+    query.bindValue(QStringLiteral(":product_id"), productId);
+    query.bindValue(QStringLiteral(":decision_ts_grant_from"), decisionTimestamp);
+    query.bindValue(QStringLiteral(":decision_ts_grant_to"), decisionTimestamp);
+    query.bindValue(QStringLiteral(":decision_ts_grant_revoked"), decisionTimestamp);
+    query.bindValue(QStringLiteral(":decision_ts_act_from"), decisionTimestamp);
+    query.bindValue(QStringLiteral(":decision_ts_act_to"), decisionTimestamp);
+    query.bindValue(QStringLiteral(":decision_ts_act_revoked"), decisionTimestamp);
+
+    if (!query.exec())
+    {
+        result.status = WithdrawalOverdraftLimitResult::Status::Failed;
+        result.error.code = PersistenceErrorCode::QueryFailed;
+        result.error.message =
+            QStringLiteral("Withdrawal overdraft policy could not be read");
+        return result;
+    }
+
+    result.status = WithdrawalOverdraftLimitResult::Status::Resolved;
+
+    if (!query.next())
+    {
+        // No active activation/policy: fall back to an effective limit of zero.
+        result.effectiveLimit = QStringLiteral("0");
+        return result;
+    }
+
+    result.activationId = query.value(0).toLongLong();
+    result.policyId = query.value(1).toLongLong();
+    result.grantId = query.value(2).isNull()
+        ? 0
+        : query.value(2).toLongLong();
+    result.productCap = query.value(3).toString();
+    result.grantCap = query.value(4).isNull()
+        ? QString()
+        : query.value(4).toString();
+    result.effectiveLimit = query.value(5).toString();
+    return result;
+}
+
 BalanceSnapshotResult BalanceRepository::loadLockedAccountSnapshot(
     qint64 accountId)
 {

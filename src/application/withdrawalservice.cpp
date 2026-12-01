@@ -329,7 +329,11 @@ WithdrawalResult WithdrawalService::withdraw(
         return rejected(code, message, transactionId, transactionNumber);
     };
 
-    // Lock the account, balance, and hold rows in the global order.
+    // Lock the account, product, balance, and hold rows in the global order:
+    // account -> product -> account_balance -> holds. The product gate is
+    // taken after the account lock and before the balance/hold locks so a
+    // concurrent product change (which takes product FOR UPDATE) cannot commit
+    // between the gate and the overdraft policy read.
     {
         const AccountRowLockResult lock =
             accountStateRepository.lockAccountRow(accountId);
@@ -340,6 +344,36 @@ WithdrawalResult WithdrawalService::withdraw(
                 safeError(
                     lock.error,
                     QStringLiteral("Account row lock failed")),
+                transactionId, transactionNumber);
+    }
+
+    {
+        OperationError productGateError;
+
+        if (!balanceRepository.lockWithdrawalProductGate(
+                accountId, &productGateError))
+            return rollbackFailure(
+                QStringLiteral("PRODUCT_GATE_LOCK_FAILED"),
+                safeError(
+                    productGateError,
+                    QStringLiteral("Withdrawal product gate lock failed")),
+                transactionId, transactionNumber);
+    }
+
+    // One post-gate database timestamp for this withdrawal. It is taken in its
+    // own statement after the gates and reused for every overdraft policy
+    // predicate, so the whole decision uses a single instant.
+    QString decisionTimestamp;
+    {
+        OperationError timestampError;
+
+        if (!balanceRepository.captureWithdrawalDecisionTimestamp(
+                &decisionTimestamp, &timestampError))
+            return rollbackFailure(
+                QStringLiteral("DECISION_TIMESTAMP_FAILED"),
+                safeError(
+                    timestampError,
+                    QStringLiteral("Withdrawal decision timestamp could not be captured")),
                 transactionId, transactionNumber);
     }
 
@@ -410,13 +444,36 @@ WithdrawalResult WithdrawalService::withdraw(
             QStringLiteral("CUSTOMER_LEDGER_CURRENCY_MISMATCH"),
             QStringLiteral("Customer ledger currency does not match the account currency"));
 
+    // Resolve the effective overdraft limit from the product activation + cap
+    // and the account's current, valid grant. This is a separate READ COMMITTED
+    // statement after the product/account gates. It does not read (and is not
+    // affected by) the shared product_balance_rule / account_balance_rule_override
+    // rules; the withdrawal still reads minimum balance and holds from those
+    // rules through the snapshot above.
+    WithdrawalOverdraftLimitResult overdraftLimit;
+    {
+        const WithdrawalOverdraftLimitResult limit =
+            balanceRepository.readWithdrawalOverdraftLimit(
+                accountId, account.productId, decisionTimestamp);
+
+        if (limit.status == WithdrawalOverdraftLimitResult::Status::Failed)
+            return rollbackFailure(
+                QStringLiteral("OVERDRAFT_POLICY_READ_FAILED"),
+                safeError(
+                    limit.error,
+                    QStringLiteral("Withdrawal overdraft policy could not be read")),
+                transactionId, transactionNumber);
+
+        overdraftLimit = limit;
+    }
+
     const WithdrawalFundsResult funds =
         balanceRepository.checkWithdrawalFunds(
             amount,
             account.ledgerBalance,
             account.activeHolds,
             account.minimumBalance,
-            account.effectiveOverdraftLimit);
+            overdraftLimit.effectiveLimit);
 
     if (funds.status == WithdrawalFundsStatus::Failed)
         return rollbackFailure(
@@ -426,10 +483,9 @@ WithdrawalResult WithdrawalService::withdraw(
                 QStringLiteral("Withdrawal funds check failed")),
             transactionId, transactionNumber);
 
-    if (funds.status == WithdrawalFundsStatus::WithinOverdraftCapacity)
-        return rejectAndCommit(
-            QStringLiteral("OVERDRAFT_SETTLEMENT_NOT_CONFIGURED"),
-            QStringLiteral("The effective overdraft limit would cover this withdrawal, but an overdraft receivable posting is not configured"));
+    // A withdrawal covered by the effective overdraft limit is allowed: the
+    // customer deposit liability may become negative. The shared deposit
+    // ledger must still stay net-credit, which is checked after its row lock.
 
     if (funds.status == WithdrawalFundsStatus::Insufficient)
         return rejectAndCommit(
@@ -455,6 +511,23 @@ WithdrawalResult WithdrawalService::withdraw(
 
     const qint64 settlementLedgerAccountId =
         settlement.ledgerAccountId;
+
+    // Guard the ledger initialization, locking, and capacity check with a
+    // savepoint. ensureLedgerBalanceRows() may create missing
+    // ledger_account_balance rows; if this withdrawal is rejected we must roll
+    // the savepoint back so the only committed effect is the REJECTED
+    // transaction (no ledger row, journal, entry, or balance change).
+    {
+        OperationError savepointError;
+
+        if (!journalRepository.beginWithdrawalLedgerSavepoint(&savepointError))
+            return rollbackFailure(
+                QStringLiteral("LEDGER_SAVEPOINT_FAILED"),
+                safeError(
+                    savepointError,
+                    QStringLiteral("Withdrawal ledger savepoint could not be created")),
+                transactionId, transactionNumber);
+    }
 
     // Initialize missing ledger balance rows before locking them.
     {
@@ -493,6 +566,58 @@ WithdrawalResult WithdrawalService::withdraw(
             return rollbackFailure(
                 QStringLiteral("LEDGER_BALANCE_LOCK_FAILED"),
                 QStringLiteral("Could not lock all ledger balance rows"),
+                transactionId, transactionNumber);
+    }
+
+    // With the shared customer ledger row locked, reject any withdrawal that
+    // would push its posted balance (debit_total - credit_total) above zero.
+    // The check is NUMERIC and uses the locked ledger totals, not the cached
+    // available_balance. Rejection happens before any journal or balance write.
+    {
+        const WithdrawalLedgerCapacityResult capacity =
+            journalRepository.checkWithdrawalLedgerCapacity(
+                account.customerLedgerAccountId, amount);
+
+        if (capacity.status == WithdrawalLedgerCapacityResult::Status::Failed ||
+            capacity.status == WithdrawalLedgerCapacityResult::Status::NotFound)
+            return rollbackFailure(
+                QStringLiteral("LEDGER_CAPACITY_CHECK_FAILED"),
+                safeError(
+                    capacity.error,
+                    QStringLiteral("Withdrawal ledger capacity check failed")),
+                transactionId, transactionNumber);
+
+        if (capacity.status == WithdrawalLedgerCapacityResult::Status::WouldCrossZero)
+        {
+            OperationError savepointRollbackError;
+
+            if (!journalRepository.rollbackWithdrawalLedgerSavepoint(
+                    &savepointRollbackError))
+                return rollbackFailure(
+                    QStringLiteral("LEDGER_SAVEPOINT_ROLLBACK_FAILED"),
+                    safeError(
+                        savepointRollbackError,
+                        QStringLiteral("Withdrawal ledger savepoint could not be rolled back")),
+                    transactionId, transactionNumber);
+
+            return rejectAndCommit(
+                QStringLiteral("OVERDRAFT_LEDGER_ZERO_CROSSING"),
+                QStringLiteral("Withdrawal would make the customer deposit ledger debit balance exceed its credit balance"));
+        }
+    }
+
+    // The withdrawal will proceed; drop the savepoint so its rows are part of
+    // the normal withdrawal transaction.
+    {
+        OperationError savepointReleaseError;
+
+        if (!journalRepository.releaseWithdrawalLedgerSavepoint(
+                &savepointReleaseError))
+            return rollbackFailure(
+                QStringLiteral("LEDGER_SAVEPOINT_RELEASE_FAILED"),
+                safeError(
+                    savepointReleaseError,
+                    QStringLiteral("Withdrawal ledger savepoint could not be released")),
                 transactionId, transactionNumber);
     }
 
@@ -580,6 +705,8 @@ WithdrawalResult WithdrawalService::withdraw(
     }
 
     // Withdrawal decreases the customer's deposit liability and availability.
+    // The same effective overdraft limit used for the funds decision is used
+    // here, so the cached available_balance reflects the policy limit.
     {
         OperationError balanceUpdateError;
 
@@ -587,7 +714,7 @@ WithdrawalResult WithdrawalService::withdraw(
                 accountId,
                 amount,
                 account.activeHolds,
-                account.effectiveOverdraftLimit,
+                overdraftLimit.effectiveLimit,
                 &balanceUpdateError))
             return rollbackFailure(
                 QStringLiteral("ACCOUNT_BALANCE_UPDATE_FAILED"),
