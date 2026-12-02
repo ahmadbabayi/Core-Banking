@@ -47,6 +47,8 @@ add_executable(CoreBanking
     src/application/depositservice.cpp
     src/application/withdrawalservice.h
     src/application/withdrawalservice.cpp
+    src/application/feeservice.h
+    src/application/feeservice.cpp
     src/application/reversalservice.h
     src/application/reversalservice.cpp
     src/application/transactionservice.h

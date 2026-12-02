@@ -60,6 +60,25 @@ public:
         OperationError* error
     ) override;
 
+    bool appendSourceEntryWithFee(
+        qint64 transactionId,
+        qint64 accountId,
+        const QString& principal,
+        const QString& fee,
+        qint64 currencyId,
+        const QString& description,
+        OperationError* error
+    ) override;
+
+    bool appendTransactionFee(
+        qint64 transactionId,
+        const QString& feeType,
+        const QString& amount,
+        qint64 currencyId,
+        qint64 ledgerAccountId,
+        OperationError* error
+    ) override;
+
     bool updateStatus(
         qint64 transactionId,
         Transaction::Status expectedStatus,

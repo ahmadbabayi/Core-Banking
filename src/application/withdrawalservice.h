@@ -1,6 +1,8 @@
 #ifndef WITHDRAWALSERVICE_H
 #define WITHDRAWALSERVICE_H
 
+#include "feeservice.h"
+
 #include <QString>
 #include <QtGlobal>
 
@@ -26,8 +28,15 @@ struct WithdrawalResult
 class WithdrawalService
 {
 public:
+    // Fee-disabled wiring: no fee is charged.
     WithdrawalService(ITransactionUnitOfWorkFactory& unitOfWorkFactory,
                       const QString& settlementLedgerAccountCode);
+
+    // Opt-in fixed withdrawal fee for one currency. The fee is never supplied
+    // by the API caller.
+    WithdrawalService(ITransactionUnitOfWorkFactory& unitOfWorkFactory,
+                      const QString& settlementLedgerAccountCode,
+                      const FeeService& feeService);
 
     WithdrawalResult withdraw(qint64 accountId,
                               const QString& amount,
@@ -37,6 +46,7 @@ public:
 private:
     ITransactionUnitOfWorkFactory& m_unitOfWorkFactory;
     QString m_settlementLedgerAccountCode;
+    FeeService m_feeService;
 };
 
 #endif // WITHDRAWALSERVICE_H

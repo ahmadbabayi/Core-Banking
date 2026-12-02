@@ -51,9 +51,26 @@ public:
         const QString& effectiveOverdraftLimit
     ) override;
 
+    WithdrawalFundsResult checkWithdrawalFundsWithFee(
+        const QString& principal,
+        const QString& fee,
+        const QString& ledgerBalance,
+        const QString& activeHolds,
+        const QString& minimumBalance
+    ) override;
+
     bool applyWithdrawalDecrement(
         qint64 accountId,
         const QString& amount,
+        const QString& activeHolds,
+        const QString& effectiveOverdraftLimit,
+        OperationError* error
+    ) override;
+
+    bool applyWithdrawalDecrementWithFee(
+        qint64 accountId,
+        const QString& principal,
+        const QString& fee,
         const QString& activeHolds,
         const QString& effectiveOverdraftLimit,
         OperationError* error

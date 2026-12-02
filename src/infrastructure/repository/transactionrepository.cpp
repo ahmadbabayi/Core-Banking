@@ -724,6 +724,83 @@ bool TransactionRepository::appendSourceEntry(
     return true;
 }
 
+bool TransactionRepository::appendSourceEntryWithFee(
+    qint64 transactionId,
+    qint64 accountId,
+    const QString& principal,
+    const QString& fee,
+    qint64 currencyId,
+    const QString& description,
+    OperationError* error)
+{
+    QSqlQuery query(db);
+    query.prepare(
+        QStringLiteral(
+            "INSERT INTO transaction_entry "
+            " (transaction_id, account_id, entry_type, amount, currency_id, "
+            "  sequence_no, description) "
+            "VALUES (:transaction_id, :account_id, 'SOURCE', "
+            "        (CAST(:principal AS NUMERIC) + CAST(:fee AS NUMERIC)), "
+            "        :currency_id, 1, :description)"));
+
+    query.bindValue(QStringLiteral(":transaction_id"), transactionId);
+    query.bindValue(QStringLiteral(":account_id"), accountId);
+    query.bindValue(QStringLiteral(":principal"), principal);
+    query.bindValue(QStringLiteral(":fee"), fee);
+    query.bindValue(QStringLiteral(":currency_id"), currencyId);
+    query.bindValue(
+        QStringLiteral(":description"),
+        description.isEmpty()
+            ? QVariant(QStringLiteral("Customer withdrawal"))
+            : QVariant(description));
+
+    if (!query.exec())
+    {
+        setError(
+            error,
+            classifySqlError(query.lastError()),
+            QStringLiteral("Transaction entry insert failed"));
+        return false;
+    }
+
+    return true;
+}
+
+bool TransactionRepository::appendTransactionFee(
+    qint64 transactionId,
+    const QString& feeType,
+    const QString& amount,
+    qint64 currencyId,
+    qint64 ledgerAccountId,
+    OperationError* error)
+{
+    QSqlQuery query(db);
+    query.prepare(
+        QStringLiteral(
+            "INSERT INTO transaction_fee "
+            " (transaction_id, fee_type, amount, currency_id, ledger_account_id) "
+            "VALUES (:transaction_id, :fee_type, :amount, :currency_id, "
+            "        :ledger_account_id)"));
+
+    query.bindValue(QStringLiteral(":transaction_id"), transactionId);
+    query.bindValue(QStringLiteral(":fee_type"), feeType);
+    query.bindValue(QStringLiteral(":amount"), amount);
+    query.bindValue(QStringLiteral(":currency_id"), currencyId);
+    query.bindValue(
+        QStringLiteral(":ledger_account_id"), ledgerAccountId);
+
+    if (!query.exec())
+    {
+        setError(
+            error,
+            classifySqlError(query.lastError()),
+            QStringLiteral("Transaction fee insert failed"));
+        return false;
+    }
+
+    return true;
+}
+
 bool TransactionRepository::updateStatus(
     qint64 transactionId,
     Transaction::Status expectedStatus,

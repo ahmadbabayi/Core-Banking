@@ -1,6 +1,7 @@
 *.user
 *.autosave
 build/
+tests/
 *.o
 *.so
 *.a

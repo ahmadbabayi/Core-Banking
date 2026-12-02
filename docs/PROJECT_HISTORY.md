@@ -3567,6 +3567,67 @@ SELECT count(*) FROM public.journal WHERE transaction_id = :transaction_id;
 - **Schema snapshot:** `database/CURRENT_SCHEMA.sql` تغییر نکرده و سه جدول Migration 019 را شامل نمی‌شود.
 - **مسیرهای به‌تعویق‌افتاده:** `tests/withdrawal_overdraft_race_test.cpp` به‌خاطر target پیش‌فرض نوشتنی (`localhost`/`corebanking`) و `tests/withdrawal_overdraft_acceptance.sh` به‌خاطر `BASE_URL` پیش‌فرض `http://localhost:8080` و ارسال درخواست نوشتنی بدون target صریح و opt-in، دست‌نخورده و خارج از هر دو commit باقی می‌مانند. این فایل‌ها حذف یا جابه‌جا نشدند.
 
+### 18.51 Fee Service v1 — کارمزد ثابت و اختیاری برداشت (2026-12-01)
+
+#### دامنه و مرز اجرا
+
+- در مرحلهٔ پیاده‌سازی فقط ویرایش کد، تست و مستندات انجام شد؛ در آن مرحله Build، اجرای برنامه/تست، اتصال به دیتابیس (حتی read-only)، Migration/DDL، درخواست HTTP و Git write اجرا نشد. نتیجهٔ Build و اجرای تست در closeout 2026-12-02 در بخش «نتیجهٔ Build و اجرای تست» ثبت شده است.
+- دامنه فقط Withdrawal است؛ Deposit، Transfer، Reversal، سیاست اضافه‌برداشت و Reconciliation تغییر نکردند.
+- هیچ endpoint، فیلد API، سوئیچ محیطی، جدول تعرفه یا مسیر ادمین اضافه نشد. wiring برنامه/HTTP همچنان fee-disabled است.
+- هیچ تغییر Schema لازم نیست: `transaction_fee` و `ledger_account.account_category='REVENUE'` از قبل وجود دارند. `database/CURRENT_SCHEMA.sql` در این مرحله تغییر نکرد؛ snapshot فعلی (HEAD `3424a3f`) سه جدول Migration 019 و Trigger/Constraintهای نگهبان آن‌ها را از قبل شامل می‌شود.
+
+#### فایل‌های تغییرکرده
+
+- `src/application/feeservice.{h,cpp}` (جدید): سیاست کارمزد ثابت opt-in با `(currencyId, fixedFeeAmount, revenueLedgerAccountCode)`، اعتبارسنجی مبلغ مثبت/حداکثر ۸ رقم اعشار و کد ۸ رقمی، و `evaluate()` با وضعیت‌های Disabled/Applicable/InvalidConfiguration/CurrencyMismatch.
+- `src/application/withdrawalservice.{h,cpp}`: سازندهٔ سه‌آرگومانی با `FeeService`، سازندهٔ دوآرگومانی همچنان fee-disabled؛ ارزیابی کارمزد پس از replay و قبل از نوشتن مالی؛ شاخه‌های fee-bearing برای funds/ledger resolution/ensure/lock/capacity/source entry/fee row/journal/balance decrement/ledger deltas.
+- `src/application/contracts/ibalancerepository.h`: `checkWithdrawalFundsWithFee` و `applyWithdrawalDecrementWithFee` با default fail-closed.
+- `src/application/contracts/ijournalrepository.h`: `WithdrawalLedgerResolution` و متدهای `resolveWithdrawalLedgersForShare`، `ensureLedgerBalanceRowsForWithdrawal`، `lockLedgerBalanceRowsForWithdrawal`، `checkWithdrawalLedgerCapacityWithFee`، `createWithdrawalEntriesWithFee`، `applyWithdrawalLedgerDeltasWithFee` با default fail-closed.
+- `src/application/contracts/itransactionrepository.h`: `appendSourceEntryWithFee` و `appendTransactionFee` با default fail-closed.
+- `src/infrastructure/repository/balancerepository.{h,cpp}`: بررسی funds فقط بر پایهٔ سپرده برای اصل+کارمزد و decrement مانده با اصل+کارمزد و حفظ سهم اضافه‌برداشت در `available_balance`.
+- `src/infrastructure/repository/journalrepository.{h,cpp}`: resolve و قفل سرفصل تسویه+درآمد در یک statement با `ORDER BY id FOR SHARE`، ensure/lock سه سرفصل، ظرفیت NUMERIC روی اصل+کارمزد، Journal سه‌خطی، و delta سه‌سرفصلی با `ORDER BY ledger_account_id`.
+- `src/infrastructure/repository/transactionrepository.{h,cpp}`: `appendSourceEntryWithFee` (مبلغ SOURCE = اصل+کارمزد) و `appendTransactionFee` (درج `transaction_fee`).
+- `CMakeLists.txt`: افزودن `feeservice.{h,cpp}` به target اصلی.
+- `tests/withdrawal_orchestration_test.cpp`: fakeهای fee-bearing و در مجموع ۱۰ سناریوی fee-bearing (۷ اولیه + ۳ در بازبینی).
+- `docs/PROJECT_CONTEXT.md` و همین سند.
+
+#### رفتار مالی و ترتیب
+
+- replay همان کلید/ fingerprint پیش از ارزیابی کارمزد resolve می‌شود؛ نتیجهٔ ذخیره‌شده بازپخش می‌شود و کارمزد دوباره محاسبه/ثبت نمی‌شود. fingerprint تغییر نکرد تا replay با کارمزد جدید دوباره قیمت‌گذاری نشود.
+- پیکربندی نامعتبر `FEE_CONFIGURATION_INVALID` و ناسازگاری ارز `FEE_CURRENCY_MISMATCH` پیش از ایجاد تراکنش با rollback fail-closed می‌شوند. سرفصل درآمد نامعتبر `REVENUE_LEDGER_NOT_CONFIGURED` به‌صورت Rejected و بدون اثر مالی ثبت می‌شود.
+- برداشت کارمزددار فقط با موجودی سپرده پس از Hold و حداقل مانده (اصل+کارمزد) مجاز است؛ `checkWithdrawalFundsWithFee` ظرفیت اضافه‌برداشت را نمی‌خواند. `applyWithdrawalDecrementWithFee` همان `effectiveOverdraftLimit` را در `available_balance` نگه می‌دارد.
+- `transaction.amount` همان اصل است. یک `transaction_entry` از نوع SOURCE با مبلغ اصل+کارمزد، یک ردیف `transaction_fee` با `fee_type='WITHDRAWAL_FEE'`، و Journal سه‌خطی: بدهکار سپردهٔ مشتری (اصل+کارمزد)، بستانکار تسویه (اصل)، بستانکار درآمد (کارمزد). تراکنش `FEE` جدا ساخته نمی‌شود.
+- ترتیب قفل/نوشتن: account → product gate → decision timestamp → account_balance → holds → snapshot → overdraft read → funds → resolve settlement+revenue (`FOR SHARE`, `ORDER BY id`) → savepoint → ensure → lock GL (`ORDER BY ledger_account_id`) → capacity (اصل+کارمزد) → release savepoint → source entry → fee row → journal draft → journal entries → balance check → balance decrement → ledger deltas → post → complete → commit.
+- Savepoint موجود حفظ شد: ensure/lock/capacity سه سرفصل داخل `withdrawal_ledger_guard` است؛ رد Zero-Crossing ابتدا Savepoint را rollback می‌کند و فقط تراکنش REJECTED را commit می‌کند. هیچ ردیف GL/ژورنال/fee یتیم در مسیر رد باقی نمی‌ماند.
+
+#### آزمون‌های افزوده‌شده
+
+- `testFeeBearingWithdrawalPostsFeeRowAndThreeLineJournal`: ترتیب کامل، مبلغ اصل در `transaction.amount`، SOURCE=اصل+کارمزد، یک fee row، Journal سه‌خطی، ظرفیت روی اصل+کارمزد، و عدم استفاده از متدهای no-fee.
+- `testFeeBearingWithdrawalRejectsInsufficientDepositFundsEvenWithOverdraft`: رد با `INSUFFICIENT_AVAILABLE_FUNDS` حتی وقتی سقف اضافه‌برداشت موجود است؛ عدم مشورت با `checkWithdrawalFunds`.
+- `testFeeCurrencyMismatchFailsClosedBeforeTransaction` و `testInvalidFeeConfigurationFailsClosedBeforeTransaction`: fail-closed پیش از ایجاد تراکنش.
+- `testMissingRevenueLedgerRejectsWithoutFinancialEffect`: `REVENUE_LEDGER_NOT_CONFIGURED` بدون source entry/fee row/journal/balance.
+- `testFeeReplayDoesNotRepriceOrCreateAnotherFee`: replay پیش از ارزیابی کارمزد و بدون fee دوم.
+- `testFeeBearingZeroCrossingRejectsAndRollsBackSavepoint`: رد Zero-Crossing با rollback Savepoint و بدون نوشتن مالی.
+- `testFeePostingFailureRollsBackAfterFinancialWrites`: تزریق شکست در `postIfBalanced` پس از SOURCE entry/fee row/کاهش مانده/GL deltas؛ اثبات ترتیب، rollback کامل UoW، نبود `COMPLETED` و نبود commit.
+- `testFeeFundsCheckReceivesLockedSnapshotAndOverdraftStaysCached`: اثبات اینکه بررسی funds کارمزد همان `ledger_balance`/`activeHolds`/`minimumBalance` قفل‌شده را می‌گیرد و سقف مؤثر غیرصفر فقط به به‌روزرسانی ماندهٔ کش‌شده می‌رود، نه به واجدشرایط‌بودن کارمزد.
+- `testFeeReplayWithInvalidConfigurationUsesStoredResult`: replay با پیکربندی جاری نامعتبر، نتیجهٔ ذخیره‌شده را برمی‌گرداند و هیچ fee/posting جدیدی تلاش نمی‌شود.
+- گارد `TRANSACTION_HAS_FEES` در `tests/reversal_withdrawal_orchestration_test.cpp` (`testWithdrawalWithFeesRejected`) دست‌نخورده باقی ماند و همان fake-based regression موجود است؛ در closeout 2026-12-02 اجرا و پاس شد.
+- **placeholderهای SQL:** در چهار متد جدید `BalanceRepository::applyWithdrawalDecrementWithFee` و `JournalRepository::resolveWithdrawalLedgersForShare`/`createWithdrawalEntriesWithFee`/`applyWithdrawalLedgerDeltasWithFee` هر تکرار placeholder یک نام و یک bind مستقل دارد؛ کوئری‌های موجود بازنویسی نشدند.
+- **موارد تأیید PostgreSQL در آینده (اثبات‌نشده با fake؛ fakeها محاسبات SQL یا ردیف‌های ذخیره‌شده را نمی‌آزمایند):** برابری دقیق `ledger_balance - holds - minimum == principal + fee` باید واجد شرایط باشد؛ یک واحد کوچک‌ترین (`... == principal + fee - 0.00000001`) باید با `INSUFFICIENT_AVAILABLE_FUNDS` رد شود.
+
+#### نتیجهٔ Build و اجرای تست (closeout 2026-12-02)
+
+- Build برنامه با `cmake --build /home/it4850/Projects/build-CoreBanking-Desktop-Debug -j2` موفق شد (target `CoreBanking`، exit 0). checkout و build directory تأیید شدند: `CMAKE_HOME_DIRECTORY` = `/home/it4850/Projects/CoreBanking`؛ کامپایلر `/usr/bin/g++` GNU 12.2.0 و Qt5Core 5.15.8 با `pkg-config` هم‌خوان بودند.
+- سه مجموعهٔ تست fake کامپایل و اجرا شدند و پاس شدند: Withdrawal (`All withdrawal orchestration tests passed`؛ ۲۵ سناریو، شامل ۱۰ سناریوی fee-bearing = ۷ اصلی + ۳ جدید)، Deposit (`All deposit orchestration tests passed`؛ ۹ سناریو)، Reversal (`All reversal withdrawal orchestration tests passed`؛ ۱۵ سناریو).
+- سه سناریوی جدید fee (`testFeePostingFailureRollsBackAfterFinancialWrites`، `testFeeFundsCheckReceivesLockedSnapshotAndOverdraftStaysCached`، `testFeeReplayWithInvalidConfigurationUsesStoredResult`) اجرا و پاس شدند.
+- رگرسیون گارد `TRANSACTION_HAS_FEES` (`testWithdrawalWithFeesRejected` در مجموعهٔ Reversal) اجرا و پاس شد.
+- **تطبیق شمارش سناریو:** گزارش قبلی «۸ سناریوی fee» را ذکر کرده بود، اما شمارش read-only فراخوانی‌های `main()` در `tests/withdrawal_orchestration_test.cpp` ۱۰ سناریوی fee-bearing نشان می‌دهد (۷ اصلی + ۳ جدید). این عدد از فایل‌ها تأیید و مبنا قرار گرفت؛ عدد «۸» گزارش قبلی نادرست بود. هیچ تستی برای شمارش دوباره اجرا نشد.
+
+#### اجرانشده‌ها / گام بعد
+
+- هیچ اتصال DB، Migration، SQL، HTTP یا آزمون واقعی انجام نشد. مسیر fee-bearing در wiring عادی برنامه/HTTP فعال نیست و هیچ fixture/حساب/کارمزدی در دیتابیس ایجاد نشد؛ رفتار PostgreSQL و HTTP همچنان تأییدنشده است. fakeها محاسبات SQL یا ردیف‌های ذخیره‌شده را نمی‌آزمایند.
+- موارد تأیید PostgreSQL در آینده (pending؛ مطابق بند «موارد تأیید PostgreSQL» در بخش آزمون‌ها): برابری دقیق `ledger_balance - holds - minimum == principal + fee` باید واجد شرایط باشد؛ یک واحد کوچک‌ترین زیر آستانه (`... == principal + fee - 0.00000001`) باید با `INSUFFICIENT_AVAILABLE_FUNDS` رد شود.
+- تصمیم‌های باز پیش از فعال‌سازی: انتخاب ارز/مبلغ ثابت/کد سرفصل درآمد، افشای کارمزد به مشتری، و رفتار برگشت برداشت کارمزددار (در حال حاضر Reversal با `TRANSACTION_HAS_FEES` رد می‌کند).
+
 ## 19. قاعده پایانی تاریخچه
 
 History شاهد اتفاقات گذشته است. برای هر نتیجه، محیط و محدوده آزمون مشخص شود. اگر کاربر وضعیت جدیدی از تست تأیید کرد، وضعیت خلاصه باید به‌روز شود، ولی نباید جزئیات نامشخص مانند نام دیتابیس، پاسخ HTTP یا خروجی SQL حدس زده شود.

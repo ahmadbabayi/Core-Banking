@@ -396,6 +396,45 @@ WithdrawalFundsResult BalanceRepository::checkWithdrawalFunds(
     return result;
 }
 
+WithdrawalFundsResult BalanceRepository::checkWithdrawalFundsWithFee(
+    const QString& principal,
+    const QString& fee,
+    const QString& ledgerBalance,
+    const QString& activeHolds,
+    const QString& minimumBalance)
+{
+    WithdrawalFundsResult result;
+
+    // A fee-bearing withdrawal must be covered by deposit funds after holds
+    // and minimum balance. Overdraft capacity is intentionally not part of
+    // this decision.
+    QSqlQuery query(db);
+    query.prepare(
+        QStringLiteral(
+            "SELECT (CAST(:principal AS NUMERIC) + CAST(:fee AS NUMERIC)) <= "
+            "       CAST(:balance AS NUMERIC) - CAST(:holds AS NUMERIC) - CAST(:minimum AS NUMERIC)"));
+
+    query.bindValue(QStringLiteral(":principal"), principal);
+    query.bindValue(QStringLiteral(":fee"), fee);
+    query.bindValue(QStringLiteral(":balance"), ledgerBalance);
+    query.bindValue(QStringLiteral(":holds"), activeHolds);
+    query.bindValue(QStringLiteral(":minimum"), minimumBalance);
+
+    if (!query.exec() || !query.next())
+    {
+        result.status = WithdrawalFundsStatus::Failed;
+        result.error.code = PersistenceErrorCode::QueryFailed;
+        result.error.message =
+            QStringLiteral("Fee-bearing withdrawal funds check failed");
+        return result;
+    }
+
+    result.status = query.value(0).toBool()
+        ? WithdrawalFundsStatus::WithinDepositFunds
+        : WithdrawalFundsStatus::Insufficient;
+    return result;
+}
+
 bool BalanceRepository::applyWithdrawalDecrement(
     qint64 accountId,
     const QString& amount,
@@ -415,6 +454,56 @@ bool BalanceRepository::applyWithdrawalDecrement(
 
     query.bindValue(QStringLiteral(":ledger_amount"), amount);
     query.bindValue(QStringLiteral(":available_amount"), amount);
+    query.bindValue(QStringLiteral(":holds"), activeHolds);
+    query.bindValue(
+        QStringLiteral(":overdraft_limit"), effectiveOverdraftLimit);
+    query.bindValue(QStringLiteral(":account_id"), accountId);
+
+    if (!query.exec())
+    {
+        setError(
+            error,
+            PersistenceErrorCode::QueryFailed,
+            QStringLiteral("Account balance update failed"));
+        return false;
+    }
+
+    if (query.numRowsAffected() != 1)
+    {
+        setError(
+            error,
+            PersistenceErrorCode::InvalidState,
+            QStringLiteral("Account balance update failed"));
+        return false;
+    }
+
+    return true;
+}
+
+bool BalanceRepository::applyWithdrawalDecrementWithFee(
+    qint64 accountId,
+    const QString& principal,
+    const QString& fee,
+    const QString& activeHolds,
+    const QString& effectiveOverdraftLimit,
+    OperationError* error)
+{
+    QSqlQuery query(db);
+    query.prepare(
+        QStringLiteral(
+            "UPDATE account_balance SET "
+            " ledger_balance = ledger_balance - "
+            "   (CAST(:ledger_principal AS NUMERIC) + CAST(:ledger_fee AS NUMERIC)), "
+            " available_balance = ledger_balance - "
+            "   (CAST(:available_principal AS NUMERIC) + CAST(:available_fee AS NUMERIC)) "
+            "   - CAST(:holds AS NUMERIC) + CAST(:overdraft_limit AS NUMERIC), "
+            " updated_at = CURRENT_TIMESTAMP "
+            "WHERE account_id = :account_id"));
+
+    query.bindValue(QStringLiteral(":ledger_principal"), principal);
+    query.bindValue(QStringLiteral(":ledger_fee"), fee);
+    query.bindValue(QStringLiteral(":available_principal"), principal);
+    query.bindValue(QStringLiteral(":available_fee"), fee);
     query.bindValue(QStringLiteral(":holds"), activeHolds);
     query.bindValue(
         QStringLiteral(":overdraft_limit"), effectiveOverdraftLimit);

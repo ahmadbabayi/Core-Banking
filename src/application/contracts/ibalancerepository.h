@@ -135,6 +135,25 @@ public:
         const QString& effectiveOverdraftLimit
     ) = 0;
 
+    // Fee-bearing withdrawal extension. The deposit funds must cover
+    // principal + fee after holds and minimum balance; overdraft capacity is
+    // deliberately not consulted. Fee-disabled callers never invoke this.
+    // A repository that does not implement it fails closed.
+    virtual WithdrawalFundsResult checkWithdrawalFundsWithFee(
+        const QString&,
+        const QString&,
+        const QString&,
+        const QString&,
+        const QString&)
+    {
+        WithdrawalFundsResult result;
+        result.status = WithdrawalFundsStatus::Failed;
+        result.error.code = PersistenceErrorCode::QueryFailed;
+        result.error.message =
+            QStringLiteral("Fee-bearing withdrawal funds check is not supported");
+        return result;
+    }
+
     virtual bool applyWithdrawalDecrement(
         qint64 accountId,
         const QString& amount,
@@ -142,6 +161,21 @@ public:
         const QString& effectiveOverdraftLimit,
         OperationError* error
     ) = 0;
+
+    // Fee-bearing withdrawal extension. The customer deposit balance is
+    // decremented by principal + fee while the cached available balance keeps
+    // the existing effective-overdraft contribution. Fee-disabled callers
+    // never invoke this; an unsupported repository fails closed.
+    virtual bool applyWithdrawalDecrementWithFee(
+        qint64,
+        const QString&,
+        const QString&,
+        const QString&,
+        const QString&,
+        OperationError*)
+    {
+        return false;
+    }
 };
 
 #endif // IBALANCEREPOSITORY_H

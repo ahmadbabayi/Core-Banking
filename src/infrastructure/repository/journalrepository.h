@@ -20,9 +20,23 @@ public:
         qint64 currencyId
     ) override;
 
+    WithdrawalLedgerResolution resolveWithdrawalLedgersForShare(
+        const QString& settlementCode,
+        const QString& revenueCode,
+        qint64 currencyId,
+        qint64 customerLedgerAccountId
+    ) override;
+
     bool ensureLedgerBalanceRows(
         qint64 customerLedgerAccountId,
         qint64 settlementLedgerAccountId,
+        OperationError* error
+    ) override;
+
+    bool ensureLedgerBalanceRowsForWithdrawal(
+        qint64 customerLedgerAccountId,
+        qint64 settlementLedgerAccountId,
+        qint64 revenueLedgerAccountId,
         OperationError* error
     ) override;
 
@@ -31,9 +45,21 @@ public:
         qint64 settlementLedgerAccountId
     ) override;
 
+    LedgerBalanceLockResult lockLedgerBalanceRowsForWithdrawal(
+        qint64 customerLedgerAccountId,
+        qint64 settlementLedgerAccountId,
+        qint64 revenueLedgerAccountId
+    ) override;
+
     WithdrawalLedgerCapacityResult checkWithdrawalLedgerCapacity(
         qint64 customerLedgerAccountId,
         const QString& amount
+    ) override;
+
+    WithdrawalLedgerCapacityResult checkWithdrawalLedgerCapacityWithFee(
+        qint64 customerLedgerAccountId,
+        const QString& principal,
+        const QString& fee
     ) override;
 
     bool beginWithdrawalLedgerSavepoint(OperationError* error) override;
@@ -68,6 +94,20 @@ public:
         OperationError* error
     ) override;
 
+    bool createWithdrawalEntriesWithFee(
+        qint64 journalId,
+        qint64 settlementLedgerAccountId,
+        qint64 customerLedgerAccountId,
+        qint64 revenueLedgerAccountId,
+        qint64 accountId,
+        qint64 currencyId,
+        const QString& principal,
+        const QString& fee,
+        const QString& description,
+        const QString& feeDescription,
+        OperationError* error
+    ) override;
+
     JournalBalanceReadResult readJournalBalance(
         qint64 journalId
     ) override;
@@ -95,6 +135,15 @@ public:
         qint64 settlementLedgerAccountId,
         qint64 customerLedgerAccountId,
         const QString& amount,
+        OperationError* error
+    ) override;
+
+    LedgerBalanceUpdateOutcome applyWithdrawalLedgerDeltasWithFee(
+        qint64 settlementLedgerAccountId,
+        qint64 customerLedgerAccountId,
+        qint64 revenueLedgerAccountId,
+        const QString& principal,
+        const QString& fee,
         OperationError* error
     ) override;
 

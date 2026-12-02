@@ -21,6 +21,24 @@ struct SettlementLedgerLookupResult
     OperationError error;
 };
 
+// Fee-bearing withdrawal ledger resolution. Both ledger rows are locked in
+// ascending id order by one statement so the GL lock order stays deterministic.
+struct WithdrawalLedgerResolution
+{
+    enum class Status
+    {
+        Found,
+        SettlementNotFound,
+        RevenueNotFound,
+        Failed
+    };
+
+    Status status = Status::Failed;
+    qint64 settlementLedgerAccountId = 0;
+    qint64 revenueLedgerAccountId = 0;
+    OperationError error;
+};
+
 struct LedgerBalanceLockResult
 {
     enum class Status
@@ -144,6 +162,25 @@ public:
         qint64 currencyId
     ) = 0;
 
+    // Fee-bearing withdrawal extension. Resolves and locks the settlement
+    // ASSET ledger and the revenue REVENUE ledger in one statement ordered by
+    // ledger id. The revenue ledger must be active, postable, same-currency,
+    // and distinct from the customer and settlement ledgers. Fee-disabled
+    // callers never invoke this; an unsupported repository fails closed.
+    virtual WithdrawalLedgerResolution resolveWithdrawalLedgersForShare(
+        const QString&,
+        const QString&,
+        qint64,
+        qint64)
+    {
+        WithdrawalLedgerResolution result;
+        result.status = WithdrawalLedgerResolution::Status::Failed;
+        result.error.code = PersistenceErrorCode::QueryFailed;
+        result.error.message =
+            QStringLiteral("Fee-bearing withdrawal ledger resolution is not supported");
+        return result;
+    }
+
     virtual bool ensureLedgerBalanceRows(
         qint64 customerLedgerAccountId,
         qint64 settlementLedgerAccountId,
@@ -155,12 +192,52 @@ public:
         qint64 settlementLedgerAccountId
     ) = 0;
 
+    // Fee-bearing withdrawal extension: initialize and lock the customer,
+    // settlement, and revenue ledger balance rows. Rows are always ordered by
+    // ledger_account_id. Fee-disabled callers never invoke these.
+    virtual bool ensureLedgerBalanceRowsForWithdrawal(
+        qint64,
+        qint64,
+        qint64,
+        OperationError*)
+    {
+        return false;
+    }
+
+    virtual LedgerBalanceLockResult lockLedgerBalanceRowsForWithdrawal(
+        qint64,
+        qint64,
+        qint64)
+    {
+        LedgerBalanceLockResult result;
+        result.status = LedgerBalanceLockResult::Status::Failed;
+        result.error.code = PersistenceErrorCode::QueryFailed;
+        result.error.message =
+            QStringLiteral("Fee-bearing withdrawal ledger lock is not supported");
+        return result;
+    }
+
     // Must be called only after lockLedgerBalanceRows() has locked the
     // customer ledger row. The amount is applied as an additional debit.
     virtual WithdrawalLedgerCapacityResult checkWithdrawalLedgerCapacity(
         qint64 customerLedgerAccountId,
         const QString& amount
     ) = 0;
+
+    // Fee-bearing withdrawal extension: the customer ledger debit is
+    // principal + fee, evaluated by PostgreSQL in NUMERIC after the row lock.
+    virtual WithdrawalLedgerCapacityResult checkWithdrawalLedgerCapacityWithFee(
+        qint64,
+        const QString&,
+        const QString&)
+    {
+        WithdrawalLedgerCapacityResult result;
+        result.status = WithdrawalLedgerCapacityResult::Status::Failed;
+        result.error.code = PersistenceErrorCode::QueryFailed;
+        result.error.message =
+            QStringLiteral("Fee-bearing withdrawal ledger capacity check is not supported");
+        return result;
+    }
 
     // Withdrawal-only savepoint around ensureLedgerBalanceRows() and
     // lockLedgerBalanceRows(). If the withdrawal is rejected, rolling back to
@@ -198,6 +275,25 @@ public:
         OperationError* error
     ) = 0;
 
+    // Fee-bearing withdrawal extension: three balanced lines.
+    // customer debit = principal + fee, settlement credit = principal,
+    // revenue credit = fee. Fee-disabled callers never invoke this.
+    virtual bool createWithdrawalEntriesWithFee(
+        qint64,
+        qint64,
+        qint64,
+        qint64,
+        qint64,
+        qint64,
+        const QString&,
+        const QString&,
+        const QString&,
+        const QString&,
+        OperationError*)
+    {
+        return false;
+    }
+
     virtual JournalBalanceReadResult readJournalBalance(
         qint64 journalId
     ) = 0;
@@ -227,6 +323,20 @@ public:
         const QString& amount,
         OperationError* error
     ) = 0;
+
+    // Fee-bearing withdrawal extension: customer debit = principal + fee,
+    // settlement credit = principal, revenue credit = fee. The insert is
+    // ordered by ledger_account_id. Fee-disabled callers never invoke this.
+    virtual LedgerBalanceUpdateOutcome applyWithdrawalLedgerDeltasWithFee(
+        qint64,
+        qint64,
+        qint64,
+        const QString&,
+        const QString&,
+        OperationError*)
+    {
+        return LedgerBalanceUpdateOutcome::UpdateFailed;
+    }
 
     virtual JournalPostResult postIfBalanced(
         qint64 journalId

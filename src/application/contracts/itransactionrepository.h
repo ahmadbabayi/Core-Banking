@@ -129,6 +129,34 @@ public:
         OperationError* error
     ) = 0;
 
+    // Fee-bearing withdrawal extension: one SOURCE transaction_entry whose
+    // amount is the actual customer debit (principal + fee). Fee-disabled
+    // callers never invoke this; an unsupported repository fails closed.
+    virtual bool appendSourceEntryWithFee(
+        qint64,
+        qint64,
+        const QString&,
+        const QString&,
+        qint64,
+        const QString&,
+        OperationError*)
+    {
+        return false;
+    }
+
+    // Fee-bearing withdrawal extension: one transaction_fee row linked to the
+    // original withdrawal transaction. Fee-disabled callers never invoke this.
+    virtual bool appendTransactionFee(
+        qint64,
+        const QString&,
+        const QString&,
+        qint64,
+        qint64,
+        OperationError*)
+    {
+        return false;
+    }
+
     virtual bool updateStatus(
         qint64 transactionId,
         Transaction::Status expectedStatus,

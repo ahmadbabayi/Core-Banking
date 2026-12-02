@@ -4,6 +4,7 @@
 #include "../src/application/contracts/ijournalrepository.h"
 #include "../src/application/contracts/itransactionrepository.h"
 #include "../src/application/contracts/itransactionunitofwork.h"
+#include "../src/application/feeservice.h"
 #include "../src/application/withdrawalservice.h"
 #include "../src/domain/transaction.h"
 #include "../src/web/withdrawalcontroller.h"
@@ -159,9 +160,10 @@ public:
     }
 
     qint64 createInitiated(
-        const Transaction&,
+        const Transaction& transaction,
         OperationError*) override
     {
+        lastCreatedAmount = transaction.getAmount();
         log.add(QStringLiteral("transactions.createInitiated"));
         return 42;
     }
@@ -191,6 +193,37 @@ public:
         return true;
     }
 
+    bool appendSourceEntryWithFee(
+        qint64,
+        qint64,
+        const QString& principal,
+        const QString& fee,
+        qint64,
+        const QString&,
+        OperationError*) override
+    {
+        lastSourcePrincipal = principal;
+        lastSourceFee = fee;
+        log.add(QStringLiteral("transactions.appendSourceEntryWithFee"));
+        return true;
+    }
+
+    bool appendTransactionFee(
+        qint64,
+        const QString& feeType,
+        const QString& amount,
+        qint64 currencyId,
+        qint64 ledgerAccountId,
+        OperationError*) override
+    {
+        lastFeeType = feeType;
+        lastFeeAmount = amount;
+        lastFeeCurrencyId = currencyId;
+        lastFeeLedgerAccountId = ledgerAccountId;
+        log.add(QStringLiteral("transactions.appendTransactionFee"));
+        return true;
+    }
+
     bool updateStatus(
         qint64,
         Transaction::Status,
@@ -215,7 +248,14 @@ public:
     QString replayDescription = QStringLiteral("test");
     QString replayIdempotencyKey = QStringLiteral("key-replay");
     QString replayFingerprint;
+    QString lastCreatedAmount;
     QString lastSourceAmount;
+    QString lastSourcePrincipal;
+    QString lastSourceFee;
+    QString lastFeeType;
+    QString lastFeeAmount;
+    qint64 lastFeeCurrencyId = 0;
+    qint64 lastFeeLedgerAccountId = 0;
     CallLog& log;
 };
 
@@ -337,6 +377,25 @@ public:
         return result;
     }
 
+    WithdrawalFundsResult checkWithdrawalFundsWithFee(
+        const QString& principal,
+        const QString& fee,
+        const QString& ledgerBalance,
+        const QString& activeHolds,
+        const QString& minimumBalance) override
+    {
+        log.add(QStringLiteral("balances.checkFundsWithFee"));
+        lastFeeFundsPrincipal = principal;
+        lastFeeFundsFee = fee;
+        lastFeeFundsLedgerBalance = ledgerBalance;
+        lastFeeFundsHolds = activeHolds;
+        lastFeeFundsMinimum = minimumBalance;
+
+        WithdrawalFundsResult result;
+        result.status = feeFundsStatus;
+        return result;
+    }
+
     bool applyWithdrawalDecrement(
         qint64,
         const QString& amount,
@@ -350,11 +409,28 @@ public:
         return true;
     }
 
+    bool applyWithdrawalDecrementWithFee(
+        qint64,
+        const QString& principal,
+        const QString& fee,
+        const QString&,
+        const QString& effectiveOverdraftLimit,
+        OperationError*) override
+    {
+        lastWithdrawalPrincipal = principal;
+        lastWithdrawalFee = fee;
+        lastDecrementFeeLimit = effectiveOverdraftLimit;
+        log.add(QStringLiteral("balances.applyWithdrawalWithFee"));
+        return true;
+    }
+
     bool snapshotFailed = false;
     bool productGateLocked = true;
     bool timestampFailed = false;
     bool overdraftLimitReadFailed = false;
     WithdrawalFundsStatus fundsStatus =
+        WithdrawalFundsStatus::WithinDepositFunds;
+    WithdrawalFundsStatus feeFundsStatus =
         WithdrawalFundsStatus::WithinDepositFunds;
     qint64 activationId = 0;
     qint64 policyId = 0;
@@ -363,8 +439,16 @@ public:
     QString grantCap;
     QString effectiveOverdraftLimit = QStringLiteral("0");
     QString lastWithdrawalAmount;
+    QString lastWithdrawalPrincipal;
+    QString lastWithdrawalFee;
+    QString lastFeeFundsPrincipal;
+    QString lastFeeFundsFee;
+    QString lastFeeFundsLedgerBalance;
+    QString lastFeeFundsHolds;
+    QString lastFeeFundsMinimum;
     QString lastFundsLimit;
     QString lastDecrementLimit;
+    QString lastDecrementFeeLimit;
     QString lastDecisionTimestamp;
     qint64 lastOverdraftProductId = 0;
     CallLog& log;
@@ -399,6 +483,48 @@ public:
         return result;
     }
 
+    WithdrawalLedgerResolution resolveWithdrawalLedgersForShare(
+        const QString& settlementCode,
+        const QString& revenueCode,
+        qint64 currencyId,
+        qint64 customerLedgerAccountId) override
+    {
+        log.add(QStringLiteral("journals.resolveWithdrawalLedgers"));
+        lastSettlementCode = settlementCode;
+        lastRevenueCode = revenueCode;
+        lastLedgerCurrencyId = currencyId;
+        lastCustomerLedgerAccountId = customerLedgerAccountId;
+
+        WithdrawalLedgerResolution result;
+        if (revenueLedgerStatus ==
+            WithdrawalLedgerResolution::Status::SettlementNotFound)
+        {
+            result.status =
+                WithdrawalLedgerResolution::Status::SettlementNotFound;
+            return result;
+        }
+        if (revenueLedgerStatus ==
+            WithdrawalLedgerResolution::Status::RevenueNotFound)
+        {
+            result.status =
+                WithdrawalLedgerResolution::Status::RevenueNotFound;
+            return result;
+        }
+        if (revenueLedgerStatus == WithdrawalLedgerResolution::Status::Failed)
+        {
+            result.status = WithdrawalLedgerResolution::Status::Failed;
+            result.error.code = PersistenceErrorCode::QueryFailed;
+            result.error.message =
+                QStringLiteral("Withdrawal ledger lookup failed");
+            return result;
+        }
+
+        result.status = WithdrawalLedgerResolution::Status::Found;
+        result.settlementLedgerAccountId = 4;
+        result.revenueLedgerAccountId = 5;
+        return result;
+    }
+
     bool ensureLedgerBalanceRows(
         qint64,
         qint64,
@@ -420,6 +546,29 @@ public:
         return result;
     }
 
+    bool ensureLedgerBalanceRowsForWithdrawal(
+        qint64,
+        qint64,
+        qint64,
+        OperationError*) override
+    {
+        log.add(QStringLiteral("journals.ensureLedgerWithFee"));
+        return true;
+    }
+
+    LedgerBalanceLockResult lockLedgerBalanceRowsForWithdrawal(
+        qint64,
+        qint64,
+        qint64) override
+    {
+        log.add(QStringLiteral("journals.lockLedgerWithFee"));
+
+        LedgerBalanceLockResult result;
+        result.status = LedgerBalanceLockResult::Status::Locked;
+        result.lockedCount = 3;
+        return result;
+    }
+
     WithdrawalLedgerCapacityResult checkWithdrawalLedgerCapacity(
         qint64,
         const QString&) override
@@ -428,6 +577,26 @@ public:
 
         WithdrawalLedgerCapacityResult result;
         result.status = capacityStatus;
+        if (result.status == WithdrawalLedgerCapacityResult::Status::Failed)
+        {
+            result.error.code = PersistenceErrorCode::QueryFailed;
+            result.error.message =
+                QStringLiteral("Withdrawal ledger capacity check failed");
+        }
+        return result;
+    }
+
+    WithdrawalLedgerCapacityResult checkWithdrawalLedgerCapacityWithFee(
+        qint64,
+        const QString& principal,
+        const QString& fee) override
+    {
+        log.add(QStringLiteral("journals.checkWithdrawalCapacityWithFee"));
+        lastCapacityPrincipal = principal;
+        lastCapacityFee = fee;
+
+        WithdrawalLedgerCapacityResult result;
+        result.status = feeCapacityStatus;
         if (result.status == WithdrawalLedgerCapacityResult::Status::Failed)
         {
             result.error.code = PersistenceErrorCode::QueryFailed;
@@ -496,13 +665,34 @@ public:
         return true;
     }
 
+    bool createWithdrawalEntriesWithFee(
+        qint64,
+        qint64,
+        qint64,
+        qint64 revenueLedgerAccountId,
+        qint64,
+        qint64,
+        const QString& principal,
+        const QString& fee,
+        const QString&,
+        const QString&,
+        OperationError*) override
+    {
+        lastJournalPrincipal = principal;
+        lastJournalFee = fee;
+        lastRevenueLedgerAccountId = revenueLedgerAccountId;
+        feeEntriesCreated = true;
+        log.add(QStringLiteral("journals.createWithdrawalEntriesWithFee"));
+        return true;
+    }
+
     JournalBalanceReadResult readJournalBalance(qint64) override
     {
         log.add(QStringLiteral("journals.readBalance"));
 
         JournalBalanceReadResult result;
         result.status = JournalBalanceReadResult::Status::Read;
-        result.entryCount = 2;
+        result.entryCount = feeEntriesCreated ? 3 : 2;
         result.debitEqualsCredit = true;
         return result;
     }
@@ -546,6 +736,21 @@ public:
         return LedgerBalanceUpdateOutcome::Updated;
     }
 
+    LedgerBalanceUpdateOutcome applyWithdrawalLedgerDeltasWithFee(
+        qint64,
+        qint64,
+        qint64 revenueLedgerAccountId,
+        const QString& principal,
+        const QString& fee,
+        OperationError*) override
+    {
+        lastDeltaPrincipal = principal;
+        lastDeltaFee = fee;
+        lastDeltaRevenueLedgerAccountId = revenueLedgerAccountId;
+        log.add(QStringLiteral("journals.applyWithdrawalLedgerDeltasWithFee"));
+        return LedgerBalanceUpdateOutcome::Updated;
+    }
+
     JournalPostResult postIfBalanced(qint64) override
     {
         log.add(QStringLiteral("journals.post"));
@@ -566,6 +771,23 @@ public:
     bool postFailed = false;
     WithdrawalLedgerCapacityResult::Status capacityStatus =
         WithdrawalLedgerCapacityResult::Status::WithinLimit;
+    WithdrawalLedgerResolution::Status revenueLedgerStatus =
+        WithdrawalLedgerResolution::Status::Found;
+    WithdrawalLedgerCapacityResult::Status feeCapacityStatus =
+        WithdrawalLedgerCapacityResult::Status::WithinLimit;
+    bool feeEntriesCreated = false;
+    QString lastSettlementCode;
+    QString lastRevenueCode;
+    qint64 lastLedgerCurrencyId = 0;
+    qint64 lastCustomerLedgerAccountId = 0;
+    QString lastCapacityPrincipal;
+    QString lastCapacityFee;
+    QString lastJournalPrincipal;
+    QString lastJournalFee;
+    qint64 lastRevenueLedgerAccountId = 0;
+    QString lastDeltaPrincipal;
+    QString lastDeltaFee;
+    qint64 lastDeltaRevenueLedgerAccountId = 0;
     CallLog& log;
 };
 
@@ -1167,6 +1389,453 @@ void testInvalidAmountAndMissingKeyAreRejectedAtController()
     }
 }
 
+void testFeeBearingWithdrawalPostsFeeRowAndThreeLineJournal()
+{
+    FakeUnitOfWorkFactory factory;
+    FeeService feeService(
+        1, QStringLiteral("0.25"), QStringLiteral("40100101"));
+    WithdrawalService service(
+        factory, QStringLiteral("10100101"), feeService);
+
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"), QStringLiteral("key-fee-1"));
+
+    check(result.status == WithdrawalResult::Status::Completed,
+          "fee-bearing withdrawal completes");
+    check(factory.transactions.lastCreatedAmount == QStringLiteral("1.25"),
+          "transaction amount remains the principal");
+    check(factory.transactions.lastSourcePrincipal == QStringLiteral("1.25"),
+          "fee-bearing source entry keeps the principal separate");
+    check(factory.transactions.lastSourceFee == QStringLiteral("0.25"),
+          "fee-bearing source entry carries the fee");
+    check(factory.transactions.lastFeeType == QStringLiteral("WITHDRAWAL_FEE"),
+          "fee row uses the withdrawal fee type");
+    check(factory.transactions.lastFeeAmount == QStringLiteral("0.25"),
+          "fee row carries the fixed fee");
+    check(factory.transactions.lastFeeCurrencyId == 1,
+          "fee row uses the account currency");
+    check(factory.transactions.lastFeeLedgerAccountId == 5,
+          "fee row points at the resolved revenue ledger");
+    check(factory.balances.lastFeeFundsPrincipal == QStringLiteral("1.25"),
+          "fee funds check receives the principal");
+    check(factory.balances.lastFeeFundsFee == QStringLiteral("0.25"),
+          "fee funds check receives the fee");
+    check(factory.balances.lastWithdrawalPrincipal == QStringLiteral("1.25"),
+          "fee balance decrement receives the principal");
+    check(factory.balances.lastWithdrawalFee == QStringLiteral("0.25"),
+          "fee balance decrement receives the fee");
+    check(factory.balances.lastDecrementFeeLimit == QStringLiteral("0"),
+          "fee balance decrement keeps the effective overdraft contribution");
+    check(factory.journals.lastSettlementCode == QStringLiteral("10100101"),
+          "fee ledger resolution receives the settlement code");
+    check(factory.journals.lastRevenueCode == QStringLiteral("40100101"),
+          "fee ledger resolution receives the revenue code");
+    check(factory.journals.lastCapacityPrincipal == QStringLiteral("1.25"),
+          "fee capacity check receives the principal");
+    check(factory.journals.lastCapacityFee == QStringLiteral("0.25"),
+          "fee capacity check receives the fee");
+    check(factory.journals.lastJournalPrincipal == QStringLiteral("1.25"),
+          "fee journal keeps the principal separate");
+    check(factory.journals.lastJournalFee == QStringLiteral("0.25"),
+          "fee journal carries the fee");
+    check(factory.journals.lastRevenueLedgerAccountId == 5,
+          "fee journal credits the revenue ledger");
+    check(factory.journals.lastDeltaPrincipal == QStringLiteral("1.25"),
+          "fee ledger deltas keep the principal separate");
+    check(factory.journals.lastDeltaFee == QStringLiteral("0.25"),
+          "fee ledger deltas carry the fee");
+    check(factory.journals.lastDeltaRevenueLedgerAccountId == 5,
+          "fee ledger deltas credit the revenue ledger");
+
+    check(factory.log.indexOf(QStringLiteral("balances.checkFunds")) < 0,
+          "fee-bearing withdrawal does not use the overdraft funds check");
+    check(factory.log.indexOf(QStringLiteral("balances.checkFundsWithFee")) >= 0,
+          "fee-bearing withdrawal uses the deposit-only funds check");
+    check(factory.log.indexOf(QStringLiteral("journals.findSettlement")) < 0,
+          "fee-bearing withdrawal uses the combined ledger resolution");
+    check(factory.log.indexOf(QStringLiteral("journals.resolveWithdrawalLedgers")) >= 0,
+          "fee-bearing withdrawal resolves the settlement and revenue ledgers");
+    check(factory.log.indexOf(QStringLiteral("transactions.appendSourceEntry")) < 0,
+          "fee-bearing withdrawal does not use the no-fee source entry");
+    check(factory.log.indexOf(QStringLiteral("transactions.appendSourceEntryWithFee")) >= 0,
+          "fee-bearing withdrawal records the total debit source entry");
+    check(factory.log.indexOf(QStringLiteral("transactions.appendTransactionFee")) >= 0,
+          "fee-bearing withdrawal records one transaction_fee row");
+    check(factory.log.indexOf(QStringLiteral("journals.createWithdrawalEntries")) < 0,
+          "fee-bearing withdrawal does not use the two-line journal");
+    check(factory.log.indexOf(QStringLiteral("journals.createWithdrawalEntriesWithFee")) >= 0,
+          "fee-bearing withdrawal creates the three-line journal");
+    check(factory.log.indexOf(QStringLiteral("balances.applyWithdrawal")) < 0,
+          "fee-bearing withdrawal does not use the no-fee balance decrement");
+    check(factory.log.indexOf(QStringLiteral("balances.applyWithdrawalWithFee")) >= 0,
+          "fee-bearing withdrawal decrements principal plus fee");
+    check(factory.log.indexOf(QStringLiteral("journals.applyWithdrawalLedgerDeltas")) < 0,
+          "fee-bearing withdrawal does not use the two-ledger delta");
+    check(factory.log.indexOf(QStringLiteral("journals.applyWithdrawalLedgerDeltasWithFee")) >= 0,
+          "fee-bearing withdrawal updates the three ledger balances");
+
+    checkOrder(
+        factory.log,
+        {
+            QStringLiteral("uow.begin"),
+            QStringLiteral("transactions.acquireLock"),
+            QStringLiteral("transactions.findByIdempotency"),
+            QStringLiteral("accounts.findCurrency"),
+            QStringLiteral("transactions.createInitiated"),
+            QStringLiteral("transactions.updateStatus.PROCESSING"),
+            QStringLiteral("accounts.lockRow"),
+            QStringLiteral("balances.lockProductGate"),
+            QStringLiteral("balances.captureDecisionTimestamp"),
+            QStringLiteral("balances.lockRow"),
+            QStringLiteral("holds.lockRows"),
+            QStringLiteral("balances.snapshot"),
+            QStringLiteral("balances.readOverdraftLimit"),
+            QStringLiteral("balances.checkFundsWithFee"),
+            QStringLiteral("journals.resolveWithdrawalLedgers"),
+            QStringLiteral("journals.beginLedgerSavepoint"),
+            QStringLiteral("journals.ensureLedgerWithFee"),
+            QStringLiteral("journals.lockLedgerWithFee"),
+            QStringLiteral("journals.checkWithdrawalCapacityWithFee"),
+            QStringLiteral("journals.releaseLedgerSavepoint"),
+            QStringLiteral("transactions.appendSourceEntryWithFee"),
+            QStringLiteral("transactions.appendTransactionFee"),
+            QStringLiteral("journals.createDraft"),
+            QStringLiteral("journals.createWithdrawalEntriesWithFee"),
+            QStringLiteral("journals.readBalance"),
+            QStringLiteral("balances.applyWithdrawalWithFee"),
+            QStringLiteral("journals.applyWithdrawalLedgerDeltasWithFee"),
+            QStringLiteral("journals.post"),
+            QStringLiteral("transactions.updateStatus.COMPLETED"),
+            QStringLiteral("uow.commit")
+        },
+        "fee-bearing withdrawal call order is preserved");
+}
+
+void testFeeBearingWithdrawalRejectsInsufficientDepositFundsEvenWithOverdraft()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.balances.effectiveOverdraftLimit = QStringLiteral("100");
+    factory.balances.feeFundsStatus = WithdrawalFundsStatus::Insufficient;
+
+    FeeService feeService(
+        1, QStringLiteral("0.25"), QStringLiteral("40100101"));
+    WithdrawalService service(
+        factory, QStringLiteral("10100101"), feeService);
+
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"),
+                         QStringLiteral("key-fee-insufficient"));
+
+    check(result.status == WithdrawalResult::Status::Rejected,
+          "fee-bearing insufficient deposit funds are rejected");
+    check(result.code == QStringLiteral("INSUFFICIENT_AVAILABLE_FUNDS"),
+          "fee-bearing insufficient funds keep their API code");
+    check(factory.log.indexOf(QStringLiteral("balances.checkFunds")) < 0,
+          "fee-bearing rejection never consults overdraft capacity");
+    check(factory.log.indexOf(QStringLiteral("balances.checkFundsWithFee")) >= 0,
+          "fee-bearing rejection uses the deposit-only funds check");
+    check(factory.log.indexOf(QStringLiteral("transactions.appendSourceEntryWithFee")) < 0,
+          "fee-bearing rejection does not create a source entry");
+    check(factory.log.indexOf(QStringLiteral("transactions.appendTransactionFee")) < 0,
+          "fee-bearing rejection does not create a fee row");
+    check(factory.log.indexOf(QStringLiteral("journals.createDraft")) < 0,
+          "fee-bearing rejection does not create a journal");
+    check(factory.log.indexOf(QStringLiteral("balances.applyWithdrawalWithFee")) < 0,
+          "fee-bearing rejection does not update the balance");
+    check(factory.log.indexOf(QStringLiteral("transactions.updateStatus.REJECTED")) >= 0,
+          "fee-bearing rejection is persisted");
+    check(factory.log.indexOf(QStringLiteral("uow.commit")) >= 0,
+          "fee-bearing rejection commits only the rejection");
+}
+
+void testFeeCurrencyMismatchFailsClosedBeforeTransaction()
+{
+    FakeUnitOfWorkFactory factory;
+    FeeService feeService(
+        2, QStringLiteral("0.25"), QStringLiteral("40100101"));
+    WithdrawalService service(
+        factory, QStringLiteral("10100101"), feeService);
+
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"),
+                         QStringLiteral("key-fee-currency"));
+
+    check(result.status == WithdrawalResult::Status::Failed,
+          "fee currency mismatch fails closed");
+    check(result.code == QStringLiteral("FEE_CURRENCY_MISMATCH"),
+          "fee currency mismatch keeps its code");
+    check(factory.log.indexOf(QStringLiteral("transactions.createInitiated")) < 0,
+          "fee currency mismatch creates no transaction");
+    check(factory.log.indexOf(QStringLiteral("balances.checkFundsWithFee")) < 0,
+          "fee currency mismatch performs no funds check");
+    check(factory.log.indexOf(QStringLiteral("uow.rollback")) >= 0,
+          "fee currency mismatch rolls back");
+    check(factory.log.indexOf(QStringLiteral("uow.commit")) < 0,
+          "fee currency mismatch does not commit");
+}
+
+void testInvalidFeeConfigurationFailsClosedBeforeTransaction()
+{
+    FakeUnitOfWorkFactory factory;
+    FeeService feeService(
+        1, QStringLiteral("0"), QStringLiteral("40100101"));
+    WithdrawalService service(
+        factory, QStringLiteral("10100101"), feeService);
+
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"),
+                         QStringLiteral("key-fee-invalid"));
+
+    check(result.status == WithdrawalResult::Status::Failed,
+          "invalid fee configuration fails closed");
+    check(result.code == QStringLiteral("FEE_CONFIGURATION_INVALID"),
+          "invalid fee configuration keeps its code");
+    check(factory.log.indexOf(QStringLiteral("transactions.createInitiated")) < 0,
+          "invalid fee configuration creates no transaction");
+    check(factory.log.indexOf(QStringLiteral("uow.rollback")) >= 0,
+          "invalid fee configuration rolls back");
+    check(factory.log.indexOf(QStringLiteral("uow.commit")) < 0,
+          "invalid fee configuration does not commit");
+}
+
+void testMissingRevenueLedgerRejectsWithoutFinancialEffect()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.journals.revenueLedgerStatus =
+        WithdrawalLedgerResolution::Status::RevenueNotFound;
+
+    FeeService feeService(
+        1, QStringLiteral("0.25"), QStringLiteral("40100101"));
+    WithdrawalService service(
+        factory, QStringLiteral("10100101"), feeService);
+
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"),
+                         QStringLiteral("key-fee-revenue"));
+
+    check(result.status == WithdrawalResult::Status::Rejected,
+          "missing revenue ledger is rejected");
+    check(result.code == QStringLiteral("REVENUE_LEDGER_NOT_CONFIGURED"),
+          "missing revenue ledger keeps its code");
+    check(factory.log.indexOf(QStringLiteral("journals.beginLedgerSavepoint")) < 0,
+          "missing revenue ledger stops before the ledger savepoint");
+    check(factory.log.indexOf(QStringLiteral("transactions.appendSourceEntryWithFee")) < 0,
+          "missing revenue ledger creates no source entry");
+    check(factory.log.indexOf(QStringLiteral("transactions.appendTransactionFee")) < 0,
+          "missing revenue ledger creates no fee row");
+    check(factory.log.indexOf(QStringLiteral("transactions.updateStatus.REJECTED")) >= 0,
+          "missing revenue ledger persists a rejection");
+    check(factory.log.indexOf(QStringLiteral("uow.commit")) >= 0,
+          "missing revenue ledger commits only the rejection");
+}
+
+void testFeeReplayDoesNotRepriceOrCreateAnotherFee()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.transactions.lookupMode =
+        FakeTransactionRepository::LookupMode::Completed;
+    factory.transactions.replayFingerprint =
+        fingerprintFor(10, QStringLiteral("1.25"), QStringLiteral("test"));
+
+    FeeService feeService(
+        1, QStringLiteral("0.25"), QStringLiteral("40100101"));
+    WithdrawalService service(
+        factory, QStringLiteral("10100101"), feeService);
+
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"),
+                         QStringLiteral("key-replay"));
+
+    check(result.status == WithdrawalResult::Status::Completed,
+          "fee-bearing replay completes");
+    check(result.transactionId == 88,
+          "fee-bearing replay returns the original id");
+    check(factory.log.indexOf(QStringLiteral("accounts.findCurrency")) < 0,
+          "fee-bearing replay skips currency lookup and fee evaluation");
+    check(factory.log.indexOf(QStringLiteral("transactions.appendSourceEntryWithFee")) < 0,
+          "fee-bearing replay creates no source entry");
+    check(factory.log.indexOf(QStringLiteral("transactions.appendTransactionFee")) < 0,
+          "fee-bearing replay creates no fee row");
+    check(factory.log.indexOf(QStringLiteral("journals.resolveWithdrawalLedgers")) < 0,
+          "fee-bearing replay does not resolve ledgers");
+    check(factory.log.indexOf(QStringLiteral("uow.commit")) >= 0,
+          "fee-bearing replay commits the stored result");
+}
+
+void testFeeBearingZeroCrossingRejectsAndRollsBackSavepoint()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.journals.feeCapacityStatus =
+        WithdrawalLedgerCapacityResult::Status::WouldCrossZero;
+
+    FeeService feeService(
+        1, QStringLiteral("0.25"), QStringLiteral("40100101"));
+    WithdrawalService service(
+        factory, QStringLiteral("10100101"), feeService);
+
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"),
+                         QStringLiteral("key-fee-zero"));
+
+    check(result.status == WithdrawalResult::Status::Rejected,
+          "fee-bearing zero crossing is rejected");
+    check(result.code == QStringLiteral("OVERDRAFT_LEDGER_ZERO_CROSSING"),
+          "fee-bearing zero crossing keeps its code");
+    check(factory.log.indexOf(QStringLiteral("journals.rollbackLedgerSavepoint")) >= 0,
+          "fee-bearing zero crossing rolls back the ledger savepoint");
+    check(factory.log.indexOf(QStringLiteral("journals.releaseLedgerSavepoint")) < 0,
+          "fee-bearing zero crossing does not release the ledger savepoint");
+    check(factory.log.indexOf(QStringLiteral("transactions.appendSourceEntryWithFee")) < 0,
+          "fee-bearing zero crossing creates no source entry");
+    check(factory.log.indexOf(QStringLiteral("transactions.appendTransactionFee")) < 0,
+          "fee-bearing zero crossing creates no fee row");
+    check(factory.log.indexOf(QStringLiteral("journals.createWithdrawalEntriesWithFee")) < 0,
+          "fee-bearing zero crossing creates no journal");
+    check(factory.log.indexOf(QStringLiteral("balances.applyWithdrawalWithFee")) < 0,
+          "fee-bearing zero crossing does not update the balance");
+    check(factory.log.indexOf(QStringLiteral("journals.applyWithdrawalLedgerDeltasWithFee")) < 0,
+          "fee-bearing zero crossing does not update the ledger");
+    check(factory.log.indexOf(QStringLiteral("transactions.updateStatus.REJECTED")) >= 0,
+          "fee-bearing zero crossing persists a rejection");
+    check(factory.log.indexOf(QStringLiteral("uow.commit")) >= 0,
+          "fee-bearing zero crossing commits only the rejection");
+}
+
+void testFeePostingFailureRollsBackAfterFinancialWrites()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.journals.postFailed = true;
+
+    FeeService feeService(
+        1, QStringLiteral("0.25"), QStringLiteral("40100101"));
+    WithdrawalService service(
+        factory, QStringLiteral("10100101"), feeService);
+
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"),
+                         QStringLiteral("key-fee-post-fail"));
+
+    check(result.status == WithdrawalResult::Status::Failed,
+          "fee posting failure is reported as failed");
+    check(result.code == QStringLiteral("JOURNAL_POST_FAILED"),
+          "fee posting failure keeps JOURNAL_POST_FAILED");
+
+    check(factory.log.indexOf(QStringLiteral("transactions.appendSourceEntryWithFee")) >= 0,
+          "posting failure happens after the fee source entry");
+    check(factory.log.indexOf(QStringLiteral("transactions.appendTransactionFee")) >= 0,
+          "posting failure happens after the fee row");
+    check(factory.log.indexOf(QStringLiteral("balances.applyWithdrawalWithFee")) >= 0,
+          "posting failure happens after the account decrement");
+    check(factory.log.indexOf(QStringLiteral("journals.applyWithdrawalLedgerDeltasWithFee")) >= 0,
+          "posting failure happens after the GL deltas");
+    check(factory.log.indexOf(QStringLiteral("journals.post")) >= 0,
+          "fee posting is attempted");
+
+    checkOrder(
+        factory.log,
+        {
+            QStringLiteral("transactions.appendSourceEntryWithFee"),
+            QStringLiteral("transactions.appendTransactionFee"),
+            QStringLiteral("journals.createWithdrawalEntriesWithFee"),
+            QStringLiteral("balances.applyWithdrawalWithFee"),
+            QStringLiteral("journals.applyWithdrawalLedgerDeltasWithFee"),
+            QStringLiteral("journals.post"),
+            QStringLiteral("uow.rollback")
+        },
+        "fee posting failure rolls back after the financial writes");
+
+    check(factory.log.indexOf(QStringLiteral("transactions.updateStatus.COMPLETED")) < 0,
+          "fee posting failure never marks the transaction COMPLETED");
+    check(factory.log.indexOf(QStringLiteral("uow.commit")) < 0,
+          "fee posting failure never commits");
+}
+
+void testFeeFundsCheckReceivesLockedSnapshotAndOverdraftStaysCached()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.balances.effectiveOverdraftLimit = QStringLiteral("25.5");
+
+    FeeService feeService(
+        1, QStringLiteral("0.25"), QStringLiteral("40100101"));
+    WithdrawalService service(
+        factory, QStringLiteral("10100101"), feeService);
+
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"),
+                         QStringLiteral("key-fee-snapshot"));
+
+    check(result.status == WithdrawalResult::Status::Completed,
+          "fee-bearing withdrawal with overdraft completes");
+    check(factory.balances.lastFeeFundsLedgerBalance == QStringLiteral("10"),
+          "fee funds check receives the locked ledger balance");
+    check(factory.balances.lastFeeFundsHolds == QStringLiteral("0.5"),
+          "fee funds check receives the locked holds");
+    check(factory.balances.lastFeeFundsMinimum == QStringLiteral("0"),
+          "fee funds check receives the locked minimum balance");
+    check(factory.balances.lastFeeFundsPrincipal == QStringLiteral("1.25"),
+          "fee funds check receives the principal");
+    check(factory.balances.lastFeeFundsFee == QStringLiteral("0.25"),
+          "fee funds check receives the fee");
+    check(factory.balances.lastDecrementFeeLimit == QStringLiteral("25.5"),
+          "nonzero effective overdraft is forwarded to the cached balance update");
+    check(factory.log.indexOf(QStringLiteral("balances.checkFunds")) < 0,
+          "nonzero overdraft is not consulted for fee eligibility");
+
+    // Later PostgreSQL verification cases (these fakes do not execute the SQL
+    // arithmetic and do not read persisted rows):
+    //  - exact equality: ledger_balance - holds - minimum == principal + fee
+    //    must be eligible.
+    //  - one smallest unit below the threshold
+    //    (ledger_balance - holds - minimum == principal + fee - 0.00000001)
+    //    must be rejected with INSUFFICIENT_AVAILABLE_FUNDS.
+}
+
+void testFeeReplayWithInvalidConfigurationUsesStoredResult()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.transactions.lookupMode =
+        FakeTransactionRepository::LookupMode::Completed;
+    factory.transactions.replayFingerprint =
+        fingerprintFor(10, QStringLiteral("1.25"), QStringLiteral("test"));
+
+    // The current fee configuration is invalid, but the stored result must win.
+    FeeService feeService(
+        1, QStringLiteral("0"), QStringLiteral("40100101"));
+    WithdrawalService service(
+        factory, QStringLiteral("10100101"), feeService);
+
+    const WithdrawalResult result =
+        service.withdraw(10, QStringLiteral("1.25"),
+                         QStringLiteral("test"),
+                         QStringLiteral("key-replay"));
+
+    check(result.status == WithdrawalResult::Status::Completed,
+          "replay with invalid current fee config returns the stored result");
+    check(result.transactionId == 88,
+          "replay with invalid fee config returns the stored id");
+    check(factory.log.indexOf(QStringLiteral("accounts.findCurrency")) < 0,
+          "replay with invalid fee config skips fee evaluation");
+    check(factory.log.indexOf(QStringLiteral("transactions.appendSourceEntryWithFee")) < 0,
+          "replay with invalid fee config creates no fee source entry");
+    check(factory.log.indexOf(QStringLiteral("transactions.appendTransactionFee")) < 0,
+          "replay with invalid fee config creates no fee row");
+    check(factory.log.indexOf(QStringLiteral("journals.createDraft")) < 0,
+          "replay with invalid fee config creates no journal");
+    check(factory.log.indexOf(QStringLiteral("journals.post")) < 0,
+          "replay with invalid fee config posts nothing");
+    check(factory.log.indexOf(QStringLiteral("uow.commit")) >= 0,
+          "replay with invalid fee config commits the stored result");
+}
+
 } // namespace
 
 int main()
@@ -1186,6 +1855,16 @@ int main()
     testLossyNumericAmountIsRejectedBeforeUnitOfWork();
     testRepresentableNumericAmountIsAccepted();
     testInvalidAmountAndMissingKeyAreRejectedAtController();
+    testFeeBearingWithdrawalPostsFeeRowAndThreeLineJournal();
+    testFeeBearingWithdrawalRejectsInsufficientDepositFundsEvenWithOverdraft();
+    testFeeCurrencyMismatchFailsClosedBeforeTransaction();
+    testInvalidFeeConfigurationFailsClosedBeforeTransaction();
+    testMissingRevenueLedgerRejectsWithoutFinancialEffect();
+    testFeeReplayDoesNotRepriceOrCreateAnotherFee();
+    testFeeBearingZeroCrossingRejectsAndRollsBackSavepoint();
+    testFeePostingFailureRollsBackAfterFinancialWrites();
+    testFeeFundsCheckReceivesLockedSnapshotAndOverdraftStaysCached();
+    testFeeReplayWithInvalidConfigurationUsesStoredResult();
 
     if (failures == 0)
     {

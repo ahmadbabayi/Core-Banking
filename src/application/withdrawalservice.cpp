@@ -103,8 +103,20 @@ QString fingerprintFor(qint64 accountId,
 WithdrawalService::WithdrawalService(
     ITransactionUnitOfWorkFactory& unitOfWorkFactory,
     const QString& settlementLedgerAccountCode)
+    : WithdrawalService(
+          unitOfWorkFactory,
+          settlementLedgerAccountCode,
+          FeeService())
+{
+}
+
+WithdrawalService::WithdrawalService(
+    ITransactionUnitOfWorkFactory& unitOfWorkFactory,
+    const QString& settlementLedgerAccountCode,
+    const FeeService& feeService)
     : m_unitOfWorkFactory(unitOfWorkFactory),
-      m_settlementLedgerAccountCode(settlementLedgerAccountCode.trimmed())
+      m_settlementLedgerAccountCode(settlementLedgerAccountCode.trimmed()),
+      m_feeService(feeService)
 {
 }
 
@@ -285,6 +297,26 @@ WithdrawalResult WithdrawalService::withdraw(
 
         currencyId = currency.currencyId;
     }
+
+    // Replays are resolved above, before this point, so a replay never
+    // reprices and never creates another fee. Configuration is evaluated only
+    // after the replay branch and before any financial write.
+    const WithdrawalFeeDecision feeDecision =
+        m_feeService.evaluate(currencyId);
+    const bool feeBearing =
+        feeDecision.status == WithdrawalFeeDecision::Status::Applicable;
+
+    if (feeDecision.status ==
+        WithdrawalFeeDecision::Status::InvalidConfiguration)
+        return rollbackFailure(
+            feeDecision.errorCode,
+            feeDecision.errorMessage);
+
+    if (feeDecision.status ==
+        WithdrawalFeeDecision::Status::CurrencyMismatch)
+        return rollbackFailure(
+            feeDecision.errorCode,
+            feeDecision.errorMessage);
 
     const QString transactionNumber =
         QStringLiteral("WDR-%1-%2")
@@ -467,13 +499,25 @@ WithdrawalResult WithdrawalService::withdraw(
         overdraftLimit = limit;
     }
 
-    const WithdrawalFundsResult funds =
-        balanceRepository.checkWithdrawalFunds(
+    WithdrawalFundsResult funds;
+
+    if (feeBearing) {
+        // A fee-bearing withdrawal must be covered by deposit funds after
+        // holds and minimum balance. Overdraft capacity is not used.
+        funds = balanceRepository.checkWithdrawalFundsWithFee(
+            amount,
+            feeDecision.amount,
+            account.ledgerBalance,
+            account.activeHolds,
+            account.minimumBalance);
+    } else {
+        funds = balanceRepository.checkWithdrawalFunds(
             amount,
             account.ledgerBalance,
             account.activeHolds,
             account.minimumBalance,
             overdraftLimit.effectiveLimit);
+    }
 
     if (funds.status == WithdrawalFundsStatus::Failed)
         return rollbackFailure(
@@ -486,31 +530,72 @@ WithdrawalResult WithdrawalService::withdraw(
     // A withdrawal covered by the effective overdraft limit is allowed: the
     // customer deposit liability may become negative. The shared deposit
     // ledger must still stay net-credit, which is checked after its row lock.
+    // A fee-bearing withdrawal never uses overdraft capacity.
 
-    if (funds.status == WithdrawalFundsStatus::Insufficient)
+    if (feeBearing) {
+        if (funds.status != WithdrawalFundsStatus::WithinDepositFunds)
+            return rejectAndCommit(
+                QStringLiteral("INSUFFICIENT_AVAILABLE_FUNDS"),
+                QStringLiteral("The account does not have enough available funds after holds and minimum balance to cover the withdrawal and fee"));
+    } else if (funds.status == WithdrawalFundsStatus::Insufficient) {
         return rejectAndCommit(
             QStringLiteral("INSUFFICIENT_AVAILABLE_FUNDS"),
             QStringLiteral("The account does not have enough available funds after holds and minimum balance"));
+    }
 
-    const SettlementLedgerLookupResult settlement =
-        journalRepository.findSettlementLedgerForShare(
-            m_settlementLedgerAccountCode, account.currencyId);
+    qint64 settlementLedgerAccountId = 0;
+    qint64 revenueLedgerAccountId = 0;
 
-    if (settlement.status == SettlementLedgerLookupResult::Status::Failed)
-        return rollbackFailure(
-            QStringLiteral("SETTLEMENT_LEDGER_LOOKUP_FAILED"),
-            safeError(
-                settlement.error,
-                QStringLiteral("Settlement ledger lookup failed")),
-            transactionId, transactionNumber);
+    if (feeBearing) {
+        const WithdrawalLedgerResolution ledgers =
+            journalRepository.resolveWithdrawalLedgersForShare(
+                m_settlementLedgerAccountCode,
+                feeDecision.revenueLedgerAccountCode,
+                account.currencyId,
+                account.customerLedgerAccountId);
 
-    if (settlement.status == SettlementLedgerLookupResult::Status::NotFound)
-        return rejectAndCommit(
-            QStringLiteral("SETTLEMENT_LEDGER_NOT_CONFIGURED"),
-            QStringLiteral("No active, postable asset settlement ledger exists for this currency"));
+        if (ledgers.status == WithdrawalLedgerResolution::Status::Failed)
+            return rollbackFailure(
+                QStringLiteral("WITHDRAWAL_LEDGER_LOOKUP_FAILED"),
+                safeError(
+                    ledgers.error,
+                    QStringLiteral("Withdrawal ledger lookup failed")),
+                transactionId, transactionNumber);
 
-    const qint64 settlementLedgerAccountId =
-        settlement.ledgerAccountId;
+        if (ledgers.status ==
+            WithdrawalLedgerResolution::Status::SettlementNotFound)
+            return rejectAndCommit(
+                QStringLiteral("SETTLEMENT_LEDGER_NOT_CONFIGURED"),
+                QStringLiteral("No active, postable asset settlement ledger exists for this currency"));
+
+        if (ledgers.status ==
+            WithdrawalLedgerResolution::Status::RevenueNotFound)
+            return rejectAndCommit(
+                QStringLiteral("REVENUE_LEDGER_NOT_CONFIGURED"),
+                QStringLiteral("No active, postable revenue ledger exists for this currency"));
+
+        settlementLedgerAccountId = ledgers.settlementLedgerAccountId;
+        revenueLedgerAccountId = ledgers.revenueLedgerAccountId;
+    } else {
+        const SettlementLedgerLookupResult settlement =
+            journalRepository.findSettlementLedgerForShare(
+                m_settlementLedgerAccountCode, account.currencyId);
+
+        if (settlement.status == SettlementLedgerLookupResult::Status::Failed)
+            return rollbackFailure(
+                QStringLiteral("SETTLEMENT_LEDGER_LOOKUP_FAILED"),
+                safeError(
+                    settlement.error,
+                    QStringLiteral("Settlement ledger lookup failed")),
+                transactionId, transactionNumber);
+
+        if (settlement.status == SettlementLedgerLookupResult::Status::NotFound)
+            return rejectAndCommit(
+                QStringLiteral("SETTLEMENT_LEDGER_NOT_CONFIGURED"),
+                QStringLiteral("No active, postable asset settlement ledger exists for this currency"));
+
+        settlementLedgerAccountId = settlement.ledgerAccountId;
+    }
 
     // Guard the ledger initialization, locking, and capacity check with a
     // savepoint. ensureLedgerBalanceRows() may create missing
@@ -532,11 +617,18 @@ WithdrawalResult WithdrawalService::withdraw(
     // Initialize missing ledger balance rows before locking them.
     {
         OperationError ledgerInitError;
+        const bool initialized = feeBearing
+            ? journalRepository.ensureLedgerBalanceRowsForWithdrawal(
+                  account.customerLedgerAccountId,
+                  settlementLedgerAccountId,
+                  revenueLedgerAccountId,
+                  &ledgerInitError)
+            : journalRepository.ensureLedgerBalanceRows(
+                  account.customerLedgerAccountId,
+                  settlementLedgerAccountId,
+                  &ledgerInitError);
 
-        if (!journalRepository.ensureLedgerBalanceRows(
-                account.customerLedgerAccountId,
-                settlementLedgerAccountId,
-                &ledgerInitError))
+        if (!initialized)
             return rollbackFailure(
                 QStringLiteral("LEDGER_BALANCE_INIT_FAILED"),
                 safeError(
@@ -546,10 +638,14 @@ WithdrawalResult WithdrawalService::withdraw(
     }
 
     {
-        const LedgerBalanceLockResult lockResult =
-            journalRepository.lockLedgerBalanceRows(
-                account.customerLedgerAccountId,
-                settlementLedgerAccountId);
+        const LedgerBalanceLockResult lockResult = feeBearing
+            ? journalRepository.lockLedgerBalanceRowsForWithdrawal(
+                  account.customerLedgerAccountId,
+                  settlementLedgerAccountId,
+                  revenueLedgerAccountId)
+            : journalRepository.lockLedgerBalanceRows(
+                  account.customerLedgerAccountId,
+                  settlementLedgerAccountId);
 
         if (lockResult.status == LedgerBalanceLockResult::Status::Failed)
             return rollbackFailure(
@@ -559,8 +655,13 @@ WithdrawalResult WithdrawalService::withdraw(
                     QStringLiteral("Ledger balance rows could not be locked")),
                 transactionId, transactionNumber);
 
-        const int expected =
-            account.customerLedgerAccountId == settlementLedgerAccountId ? 1 : 2;
+        int expected = 1;
+        if (account.customerLedgerAccountId != settlementLedgerAccountId)
+            ++expected;
+        if (feeBearing &&
+            revenueLedgerAccountId != account.customerLedgerAccountId &&
+            revenueLedgerAccountId != settlementLedgerAccountId)
+            ++expected;
 
         if (lockResult.lockedCount != expected)
             return rollbackFailure(
@@ -574,9 +675,13 @@ WithdrawalResult WithdrawalService::withdraw(
     // The check is NUMERIC and uses the locked ledger totals, not the cached
     // available_balance. Rejection happens before any journal or balance write.
     {
-        const WithdrawalLedgerCapacityResult capacity =
-            journalRepository.checkWithdrawalLedgerCapacity(
-                account.customerLedgerAccountId, amount);
+        const WithdrawalLedgerCapacityResult capacity = feeBearing
+            ? journalRepository.checkWithdrawalLedgerCapacityWithFee(
+                  account.customerLedgerAccountId,
+                  amount,
+                  feeDecision.amount)
+            : journalRepository.checkWithdrawalLedgerCapacity(
+                  account.customerLedgerAccountId, amount);
 
         if (capacity.status == WithdrawalLedgerCapacityResult::Status::Failed ||
             capacity.status == WithdrawalLedgerCapacityResult::Status::NotFound)
@@ -621,17 +726,29 @@ WithdrawalResult WithdrawalService::withdraw(
                 transactionId, transactionNumber);
     }
 
-    // Record the customer-facing withdrawal entry.
+    // Record the customer-facing withdrawal entry. For a fee-bearing
+    // withdrawal the SOURCE entry amount is the actual customer debit
+    // (principal + fee); transaction.amount remains the principal.
     {
         OperationError entryError;
+        const bool appended = feeBearing
+            ? transactionRepository.appendSourceEntryWithFee(
+                  transactionId,
+                  accountId,
+                  amount,
+                  feeDecision.amount,
+                  account.currencyId,
+                  description,
+                  &entryError)
+            : transactionRepository.appendSourceEntry(
+                  transactionId,
+                  accountId,
+                  amount,
+                  account.currencyId,
+                  description,
+                  &entryError);
 
-        if (!transactionRepository.appendSourceEntry(
-                transactionId,
-                accountId,
-                amount,
-                account.currencyId,
-                description,
-                &entryError))
+        if (!appended)
         {
             return rollbackFailure(
                 QStringLiteral("TRANSACTION_ENTRY_CREATE_FAILED"),
@@ -640,6 +757,24 @@ WithdrawalResult WithdrawalService::withdraw(
                     QStringLiteral("Transaction entry could not be created")),
                 transactionId, transactionNumber);
         }
+    }
+
+    if (feeBearing) {
+        OperationError feeError;
+
+        if (!transactionRepository.appendTransactionFee(
+                transactionId,
+                QStringLiteral("WITHDRAWAL_FEE"),
+                feeDecision.amount,
+                account.currencyId,
+                revenueLedgerAccountId,
+                &feeError))
+            return rollbackFailure(
+                QStringLiteral("TRANSACTION_FEE_CREATE_FAILED"),
+                safeError(
+                    feeError,
+                    QStringLiteral("Transaction fee could not be created")),
+                transactionId, transactionNumber);
     }
 
     const QString ledgerDescription = description.isEmpty()
@@ -666,16 +801,30 @@ WithdrawalResult WithdrawalService::withdraw(
 
     {
         OperationError entriesError;
+        const bool created = feeBearing
+            ? journalRepository.createWithdrawalEntriesWithFee(
+                  journalId,
+                  settlementLedgerAccountId,
+                  account.customerLedgerAccountId,
+                  revenueLedgerAccountId,
+                  accountId,
+                  account.currencyId,
+                  amount,
+                  feeDecision.amount,
+                  ledgerDescription,
+                  QStringLiteral("Withdrawal fee"),
+                  &entriesError)
+            : journalRepository.createWithdrawalEntries(
+                  journalId,
+                  settlementLedgerAccountId,
+                  account.customerLedgerAccountId,
+                  accountId,
+                  account.currencyId,
+                  amount,
+                  ledgerDescription,
+                  &entriesError);
 
-        if (!journalRepository.createWithdrawalEntries(
-                journalId,
-                settlementLedgerAccountId,
-                account.customerLedgerAccountId,
-                accountId,
-                account.currencyId,
-                amount,
-                ledgerDescription,
-                &entriesError))
+        if (!created)
             return rollbackFailure(
                 QStringLiteral("JOURNAL_ENTRY_CREATE_FAILED"),
                 safeError(
@@ -697,7 +846,8 @@ WithdrawalResult WithdrawalService::withdraw(
                     QStringLiteral("Journal balance check failed")),
                 transactionId, transactionNumber);
 
-        if (check.entryCount != 2 || !check.debitEqualsCredit)
+        if (check.entryCount != (feeBearing ? 3 : 2) ||
+            !check.debitEqualsCredit)
             return rollbackFailure(
                 QStringLiteral("JOURNAL_NOT_BALANCED"),
                 QStringLiteral("Journal debit and credit totals do not match"),
@@ -709,13 +859,22 @@ WithdrawalResult WithdrawalService::withdraw(
     // here, so the cached available_balance reflects the policy limit.
     {
         OperationError balanceUpdateError;
+        const bool updated = feeBearing
+            ? balanceRepository.applyWithdrawalDecrementWithFee(
+                  accountId,
+                  amount,
+                  feeDecision.amount,
+                  account.activeHolds,
+                  overdraftLimit.effectiveLimit,
+                  &balanceUpdateError)
+            : balanceRepository.applyWithdrawalDecrement(
+                  accountId,
+                  amount,
+                  account.activeHolds,
+                  overdraftLimit.effectiveLimit,
+                  &balanceUpdateError);
 
-        if (!balanceRepository.applyWithdrawalDecrement(
-                accountId,
-                amount,
-                account.activeHolds,
-                overdraftLimit.effectiveLimit,
-                &balanceUpdateError))
+        if (!updated)
             return rollbackFailure(
                 QStringLiteral("ACCOUNT_BALANCE_UPDATE_FAILED"),
                 safeError(
@@ -727,12 +886,19 @@ WithdrawalResult WithdrawalService::withdraw(
     // Update ledger totals atomically.
     {
         OperationError ledgerUpdateError;
-        const LedgerBalanceUpdateOutcome outcome =
-            journalRepository.applyWithdrawalLedgerDeltas(
-                settlementLedgerAccountId,
-                account.customerLedgerAccountId,
-                amount,
-                &ledgerUpdateError);
+        const LedgerBalanceUpdateOutcome outcome = feeBearing
+            ? journalRepository.applyWithdrawalLedgerDeltasWithFee(
+                  settlementLedgerAccountId,
+                  account.customerLedgerAccountId,
+                  revenueLedgerAccountId,
+                  amount,
+                  feeDecision.amount,
+                  &ledgerUpdateError)
+            : journalRepository.applyWithdrawalLedgerDeltas(
+                  settlementLedgerAccountId,
+                  account.customerLedgerAccountId,
+                  amount,
+                  &ledgerUpdateError);
 
         if (outcome == LedgerBalanceUpdateOutcome::PrepareFailed)
             return rollbackFailure(
