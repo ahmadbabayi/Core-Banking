@@ -3628,6 +3628,48 @@ SELECT count(*) FROM public.journal WHERE transaction_id = :transaction_id;
 - موارد تأیید PostgreSQL در آینده (pending؛ مطابق بند «موارد تأیید PostgreSQL» در بخش آزمون‌ها): برابری دقیق `ledger_balance - holds - minimum == principal + fee` باید واجد شرایط باشد؛ یک واحد کوچک‌ترین زیر آستانه (`... == principal + fee - 0.00000001`) باید با `INSUFFICIENT_AVAILABLE_FUNDS` رد شود.
 - تصمیم‌های باز پیش از فعال‌سازی: انتخاب ارز/مبلغ ثابت/کد سرفصل درآمد، افشای کارمزد به مشتری، و رفتار برگشت برداشت کارمزددار (در حال حاضر Reversal با `TRANSACTION_HAS_FEES` رد می‌کند).
 
+### 18.52 Internal Reconciliation v1 — گزارش داخلی فقط‌خواندنی یک تراکنش (2026-12-02)
+
+#### دامنه و مرز اجرا
+
+- این مرحله یک گزارش داخلی و فقط‌خواندنی برای یک `transaction_id` مثبت است؛ نه ترمیم داده، نه بررسی مانده‌های projected/balance، نه Job پایان روز یا بستن دوره، و نه endpoint HTTP.
+- دامنهٔ بررسی: ورودی‌های تراکنش، Journalها، کارمزد اختیاری برداشت، و برگشت‌های پشتیبانی‌شدهٔ واریز/برداشت. انواع/وضعیت‌های خارج از دامنه (PAYMENT/FEE، TRANSFER+REVERSED، REVERSAL+REVERSED و اصل برگشت غیرواریز/برداشت) به‌صورت Unsupported گزارش می‌شوند، نه Clean.
+- تغییرات این مرحله در working tree و commit‌نشده‌اند؛ هیچ commit، push یا deploy انجام نشد. فایل تست `tests/reconciliation_service_test.cpp` توسط `.gitignore` (خط `tests/`) نادیده گرفته می‌شود و stage نشد.
+
+#### فایل‌های تغییرکرده
+
+- `src/application/contracts/ireconciliationrepository.h` (جدید)
+- `src/application/reconciliationservice.{h,cpp}` (جدید)
+- `src/infrastructure/repository/reconciliationjsonparser.h` (جدید)
+- `src/infrastructure/repository/reconciliationrepository.{h,cpp}` (جدید)
+- `CMakeLists.txt` (ثبت فایل‌های جدید در target اصلی)
+- `tests/reconciliation_service_test.cpp` (جدید ولی ignored؛ خارج از target برنامه)
+- `docs/PROJECT_CONTEXT.md` و همین سند
+
+#### رفتار و قواعد
+
+- خواندن snapshot با یک statement پارامتری واحد و aggregateهای مستقل JSON برای هر مجموعه؛ شناسه‌های BIGINT به‌صورت text و با `toLongLong` checked پارس می‌شوند و مبالغ NUMERIC با متن اعشاری دقیق مقایسه/جمع می‌شوند (بدون float).
+- خروجی‌ها: InvalidInput، NotFound، Unsupported، ReadFailed، Clean، DiscrepanciesFound. خطای خواندن هرگز به Clean تبدیل نمی‌شود.
+- Journal متوازن با مبالغ خط اشتباه همچنان discrepancy می‌دهد؛ تطبیق کارمزد برداشت و تطبیق multiset خطوط برگشت (با حفظ ledger/account/currency و جابه‌جایی debit/credit) پوشش داده شده است.
+- برای برگشت COMPLETED، نبود entry اصل مورد انتظار به‌صورت `REVERSAL_ORIGINAL_ENTRY_MISSING` گزارش می‌شود.
+
+#### آزمون‌های افزوده‌شده
+
+- مجموعهٔ fake/parser آفلاین شامل سناریوهای شکل معتبر، مبالغ متوازن اما اشتباه، عدم تطابق/تکرار کارمزد، Journal گمشده/تکراری، هر دو جهت برگشت، اصل خارج از شناسهٔ انتخابی، برگشت linked گمشده/تکراری، اصل کارمزددار، ردیف non-effective با/بدون Journal POSTED، ورودی‌های unsupported، read failure، و اختلاف کوچک‌ترین واحد اعشار.
+- تست‌های parser: شناسه‌های `2^53` و `2^53+1` دقیق و متمایز، null صریح برای شناسهٔ nullable، کلید گمشده، نوع اشتباه، شناسهٔ خارج از بازه، متن پولی نامعتبر، ارقام غیرASCII و `1.`.
+
+#### نتیجهٔ Build و اجرای تست (closeout 2026-12-02)
+
+- Build برنامه با `cmake --build /home/it4850/Projects/build-CoreBanking-Desktop-Debug -j2` موفق شد (exit 0).
+- مجموعهٔ fake/parser با `g++ -std=c++17 -fPIC tests/reconciliation_service_test.cpp src/application/reconciliationservice.cpp $(pkg-config --cflags --libs Qt5Core) -o /tmp/opencode/reconciliation_service_test` کامپایل شد (exit 0) و اجرا شد (exit 0)؛ خروجی: `All reconciliation service tests passed`.
+- این نتیجه اجرای واقعی snapshot SQL یا رفتار PostgreSQL/QPSQL را تأیید نمی‌کند؛ آن بررسی **pending** است.
+
+#### اجرانشده‌ها / گام بعد
+
+- هیچ اتصال DB، Migration، SQL واقعی، HTTP یا اجرای برنامه انجام نشد؛ رفتار QPSQL و صحت SQL snapshot تأییدنشده است.
+- Internal Reconciliation v1 آیتم گستردهٔ roadmap برای پایان روز/بستن دوره را کامل نمی‌کند. پذیرش رفتاری اضافه‌برداشت جدا و ناتمام است.
+- گام بعد: طراحی/تأیید مستقل برای ادامهٔ دامنه (EOD/بستن دوره و تطبیق گسترده) و اجرای مجاز بررسی SQL/PostgreSQL.
+
 ## 19. قاعده پایانی تاریخچه
 
 History شاهد اتفاقات گذشته است. برای هر نتیجه، محیط و محدوده آزمون مشخص شود. اگر کاربر وضعیت جدیدی از تست تأیید کرد، وضعیت خلاصه باید به‌روز شود، ولی نباید جزئیات نامشخص مانند نام دیتابیس، پاسخ HTTP یا خروجی SQL حدس زده شود.

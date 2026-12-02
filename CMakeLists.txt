@@ -63,6 +63,8 @@ add_executable(CoreBanking
     src/application/ledgerinquiryservice.cpp
     src/application/trialbalanceservice.h
     src/application/trialbalanceservice.cpp
+    src/application/reconciliationservice.h
+    src/application/reconciliationservice.cpp
     src/application/contracts/operationerror.h
     src/application/contracts/iaccountstaterepository.h
     src/application/contracts/ibalancerepository.h
@@ -71,6 +73,7 @@ add_executable(CoreBanking
     src/application/contracts/ijournalqueryrepository.h
     src/application/contracts/iledgerinquiryrepository.h
     src/application/contracts/itrialbalancerepository.h
+    src/application/contracts/ireconciliationrepository.h
     src/application/contracts/itransactionrepository.h
     src/application/contracts/itransactionunitofwork.h
     src/application/contracts/ioverdraftpolicyrepository.h
@@ -163,6 +166,9 @@ add_executable(CoreBanking
     src/infrastructure/repository/ledgerinquiryrepository.cpp
     src/infrastructure/repository/trialbalancerepository.h
     src/infrastructure/repository/trialbalancerepository.cpp
+    src/infrastructure/repository/reconciliationjsonparser.h
+    src/infrastructure/repository/reconciliationrepository.h
+    src/infrastructure/repository/reconciliationrepository.cpp
     src/infrastructure/repository/journalentryrepository.h
     src/infrastructure/repository/journalentryrepository.cpp
     src/infrastructure/repository/provincerepository.h
