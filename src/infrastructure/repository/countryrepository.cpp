@@ -79,6 +79,16 @@ CountryRepository::findById(
 
     if (!query.next())
     {
+        const QSqlError error = query.lastError();
+
+        if (error.isValid())
+        {
+            qDebug() << "CountryRepository::findById failed:"
+                     << error.text();
+
+            return FindResult::DatabaseError;
+        }
+
         return FindResult::NotFound;
     }
 
@@ -121,6 +131,18 @@ CountryRepository::findAll(QVector<Country>& countries)
                 query.value("name").toString()
             )
         );
+    }
+
+    const QSqlError error = query.lastError();
+
+    if (error.isValid())
+    {
+        qDebug() << "CountryRepository::findAll failed:"
+                 << error.text();
+
+        countries.clear();
+
+        return ListResult::DatabaseError;
     }
 
     return ListResult::Success;

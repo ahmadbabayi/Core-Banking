@@ -113,7 +113,7 @@
 | # | فاز | قابلیت موجود و محدوده آن | وضعیت شواهد آزمون | شکاف باقی‌مانده | اقدام بعدی یا نیاز به تأیید |
 |---|---|---|---|---|---|
 | ۱ | زیرساخت و امنیت | Connection مشترک Qt SQL، UoW برای مسیر Deposit، مالکیت تراکنش در Use Case، fail-closed موقت | Harness F1/F2 در History 18.18/18.20؛ بدون آزمون QPSQL واقعی در قطع ارتباط | مدیریت مرکزی اتصال/recovery، آزمون واقعی QPSQL، ریسک مشترک مسیرهای legacy | تأیید جداگانه برای هر تغییر؛ آزمون اختلال نیازمند مجوز |
-| ۲ | داده‌های پایه | Country، Province، City، Branch، Currency با CRUD طبق Router | تأیید کاربر 2026-10-28 برای Country/Currency/City/Branch؛ Province با شواهد آزمون ناکافی در سند | Province بدون شواهد آزمون ثبت‌شده | بررسی/تکمیل شواهد آزمون Province |
+| ۲ | داده‌های پایه | Country با create/list/read-by-ID (نه CRUD کامل)؛ Province، City، Branch، Currency با CRUD طبق Router | تأیید کاربر 2026-10-28 برای Country/Currency/City/Branch؛ Province با شواهد آزمون ناکافی در سند | Province بدون شواهد آزمون ثبت‌شده | بررسی/تکمیل شواهد آزمون Province |
 | ۳ | تعاریف حسابداری | Account Type، Ledger Account، Product–Ledger Mapping | تأیید کاربر برای Ledger Accounts؛ Account Type و Mapping با شواهد ناکافی | آزمون مستقیم endpointهای Account Type و Mapping | تکمیل شواهد آزمون؛ بدون بازنویسی |
 | ۴ | مشتری | Customer ایجاد/خواندن با `nationalId`، Individual/Legal Entity، شماره‌گذاری ۱۰ رقمی | تأیید کاربر 2026-10-28 | شواهد تفصیلی آزمون محدود | ثبت شواهد آزمون در صورت نیاز |
 | ۵ | محصول و قواعد | Product CRUD/وضعیت؛ `product_balance_rule` و `account_balance_rule_override` در Schema | تأیید کاربر برای Products؛ قواعد مانده فقط در Schema/SQL و بدون آزمون API | نبود API خواندن/نوشتن قواعد؛ ابهام Override حداقل؛ شکاف هم‌زمانی | تصمیم‌های D1–D3 گزارش طراحی Balance |

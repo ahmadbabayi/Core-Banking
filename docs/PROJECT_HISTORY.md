@@ -3670,6 +3670,33 @@ SELECT count(*) FROM public.journal WHERE transaction_id = :transaction_id;
 - Internal Reconciliation v1 آیتم گستردهٔ roadmap برای پایان روز/بستن دوره را کامل نمی‌کند. پذیرش رفتاری اضافه‌برداشت جدا و ناتمام است.
 - گام بعد: طراحی/تأیید مستقل برای ادامهٔ دامنه (EOD/بستن دوره و تطبیق گسترده) و اجرای مجاز بررسی SQL/PostgreSQL.
 
+### 18.53 اصلاح خطای خواندن Country در Repository — 2026-12-02
+
+#### دامنه و مبنا
+
+- HEAD در شروع: `98bff1fdab6d7f6905dff20039ebf063134f7565`؛ working tree بدون تغییر.
+- دامنه فقط اصلاح مدیریت خطای خواندن Country و مستندسازی بود. `save()`، SQL، ترتیب، Service، Controller، Router، Schema/Migration و سایر سرویس‌ها تغییر نکردند.
+- در مرحلهٔ پیاده‌سازی Build، اجرای برنامه/تست، HTTP، اتصال DB، Query، Migration/DDL و Git write اجرا نشد.
+
+#### فایل‌های تغییرکرده
+
+- `src/infrastructure/repository/countryrepository.cpp`
+- `docs/PROJECT_CONTEXT.md`
+- `docs/PROJECT_HISTORY.md`
+
+#### تغییر رفتار
+
+- `CountryRepository::findById`: اگر `query.next()` ردیفی برنگرداند، `query.lastError()` بررسی می‌شود؛ خطای معتبر (`isValid()`) با `qDebug` مطابق الگوی موجود ثبت و `FindResult::DatabaseError` برگردانده می‌شود، در غیر این صورت `FindResult::NotFound` حفظ می‌شود.
+- `CountryRepository::findAll`: پس از پایان پیمایش، `query.lastError()` بررسی می‌شود؛ در صورت خطای معتبر، ردیف‌های نیمه‌جمع‌آوری‌شده پاک و `ListResult::DatabaseError` برگردانده می‌شود. فهرست واقعاً خالی همچنان `ListResult::Success` است.
+- بازبینی منبع تأیید کرد `CountryController::getCountryById` برای `CountryService::FindResult::InternalError` و `getAllCountries` برای `CountryService::ListResult::InternalError` پاسخ `500 Internal Server Error` می‌دهند.
+
+#### وضعیت تأیید
+
+- در مرحلهٔ تأیید جداگانه، Build در مسیر موجود موفق بود؛ `countryrepository.cpp` کامپایل شد و `CoreBanking` لینک شد.
+- باینری تازه‌ساخته‌شده به تنها درخواست `GET http://localhost:8080/api/v1/countries/999999999` با HTTP `404` و کد `COUNTRY_NOT_FOUND` پاسخ داد. این آزمون فقط مسیر شناسهٔ ناموجود را تأیید می‌کند.
+- پاسخ فهرست خالی (`200` با `count=0` و `items=[]`) و رفتار خطای حین خواندن در QPSQL (`500 INTERNAL_SERVER_ERROR` بدون فهرست جزئی) هنوز آزموده نشده‌اند.
+- در مرحلهٔ تأیید هیچ SQL مستقیمی اجرا نشد، هیچ Migration اعمال نشد و هیچ دادهٔ کسب‌وکاری تغییر نکرد.
+
 ## 19. قاعده پایانی تاریخچه
 
 History شاهد اتفاقات گذشته است. برای هر نتیجه، محیط و محدوده آزمون مشخص شود. اگر کاربر وضعیت جدیدی از تست تأیید کرد، وضعیت خلاصه باید به‌روز شود، ولی نباید جزئیات نامشخص مانند نام دیتابیس، پاسخ HTTP یا خروجی SQL حدس زده شود.
