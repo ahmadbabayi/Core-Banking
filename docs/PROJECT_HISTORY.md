@@ -3697,6 +3697,51 @@ SELECT count(*) FROM public.journal WHERE transaction_id = :transaction_id;
 - پاسخ فهرست خالی (`200` با `count=0` و `items=[]`) و رفتار خطای حین خواندن در QPSQL (`500 INTERNAL_SERVER_ERROR` بدون فهرست جزئی) هنوز آزموده نشده‌اند.
 - در مرحلهٔ تأیید هیچ SQL مستقیمی اجرا نشد، هیچ Migration اعمال نشد و هیچ دادهٔ کسب‌وکاری تغییر نکرد.
 
+### 18.54 Province — تفکیک خطای پیمایش و ویرایش جزئی بدون اتصال HTTP — 2026-12-05
+
+#### دامنه و مبنا
+
+- HEAD در شروع: `f7e65a2ce190077e58660187662b8b05212ec8f3` (همان مبنای اعلام‌شده)؛ working tree بدون تغییر و بدون فایل untracked.
+- دامنه: اصلاح مدیریت خطای خواندن Province در Repository، افزودن ویرایش جزئی در Repository/Service/handler کنترلر، به‌روزرسانی fake تست، و مستندسازی.
+- خارج از دامنهٔ تغییر کد اصلی: تغییر Router/لایهٔ HTTP عمومی، تغییر Schema/Migration، ستون کاربر، حسابرسی، Keycloak/APISIX. در checkout اصلی مسیر `PATCH` فعال نشد. آزمون یکپارچه در یک کپی موقت بیرون از مخزن و روی دیتابیس توسعه انجام شد (جزئیات در «وضعیت تأیید»).
+
+#### فایل‌های تغییرکرده
+
+- `src/infrastructure/repository/iprovincerepository.h`
+- `src/infrastructure/repository/provincerepository.h`
+- `src/infrastructure/repository/provincerepository.cpp`
+- `src/application/provinceservice.h`
+- `src/application/provinceservice.cpp`
+- `src/web/provincecontroller.h`
+- `src/web/provincecontroller.cpp`
+- `tests/statement_http_500_test.cpp` (به‌روزرسانی fake برای قرارداد جدید Repository)
+- `docs/PROJECT_CONTEXT.md`
+- `docs/PROJECT_HISTORY.md`
+
+#### تغییر رفتار
+
+- `ProvinceRepository::findById`: اگر `query.next()` ردیفی برنگرداند، `query.lastError()` بررسی می‌شود؛ خطای معتبر با `qDebug` ثبت و `FindResult::DatabaseError` برگردانده می‌شود، در غیر این صورت `FindResult::NotFound` حفظ می‌شود.
+- `ProvinceRepository::findAll`: پس از پایان پیمایش، `query.lastError()` بررسی می‌شود؛ در صورت خطای معتبر، ردیف‌های نیمه‌جمع‌آوری‌شده پاک و `ListResult::DatabaseError` برگردانده می‌شود. فهرست واقعاً خالی همچنان `ListResult::Success` است.
+- قرارداد جدید `IProvinceRepository::update(id, optional code, optional name, Province&)` با `UpdateResult { Success, NotFound, Conflict, DatabaseError }`: فقط ستون‌های ارسال‌شده در یک `UPDATE province SET ... WHERE id = :id RETURNING ...` پارامتری تغییر می‌کنند؛ هیچ خواندن پیش از نوشتن یا بازنویسی هر دو ستون انجام نمی‌شود. نبود ردیف از نبود ردیفِ `RETURNING` (بدون خطا) `NotFound`، خطای `23505` روی `uq_province_country_code` `Conflict` و سایر خطاها `DatabaseError` است.
+- **نکتهٔ شناخته‌شدهٔ نگاشت خطا (بدون تغییر منطق):** کد فعلی `ProvinceRepository::update` هر خطای با SQLSTATE `23505` را به `UpdateResult::Conflict` نگاشت می‌کند و **نام constraint را بررسی نمی‌کند**. یعنی در صورت افزودن هر قید یکتای دیگر روی جدول `province` در آینده، نقض آن هم به‌اشتباه `Conflict` (و در HTTP به `409 PROVINCE_DUPLICATE`) نگاشت می‌شود. این رفتار در این مرحله عمداً اصلاح نشد و منطق Repository تغییر نکرد.
+- `ProvinceService::updateProvince`: `id <= 0` → `NotFound`؛ حداقل یکی از `code`/`name` الزامی؛ `trim`، غیرخالی و سقف طول (code ≤ 20، name ≤ 100) مطابق ایجاد؛ نگاشت `NotFound`/`Conflict`/`DatabaseError`.
+- `ProvinceController::updateProvince`: بدنهٔ نامعتبر `400 INVALID_JSON`/`INVALID_JSON_OBJECT`؛ بدنهٔ خالی `400 PROVINCE_REQUIRED_FIELDS`؛ فیلد ناشناخته (شامل `countryId` و `userId`) `400 PROVINCE_UNKNOWN_FIELD`؛ `null`/غیررشته‌ای/خالی/بیش‌ازحد `400 PROVINCE_INVALID_DATA`؛ موفق `200` با اطلاعات به‌روز؛ `404 PROVINCE_NOT_FOUND`؛ `409 PROVINCE_DUPLICATE`؛ `500 INTERNAL_SERVER_ERROR`.
+- `FakeProvinceRepository` در `tests/statement_http_500_test.cpp` فقط برای ارضای قرارداد جدید متد `update` را با `UpdateResult::NotFound` اضافه کرد.
+
+#### عدم اتصال مسیر PATCH
+
+- `src/web/httprouter.cpp` و `src/web/httprouter.h` و `src/main.cpp` تغییر نکردند. جست‌وجوی ایستا برای `updateProvince`/`PATCH` مرتبط با province در Router هیچ نتیجه‌ای نداد؛ بنابراین هیچ مسیر HTTP جدیدی ثبت نشده و قرارداد مسیرهای موجود (ایجاد/فهرست/خواندن با شناسه) دست‌نخورده است. `ProvinceController` در `main.cpp` همچنان فقط برای همان سه عملیات ساخته می‌شود.
+- در آزمون یکپارچه، `PATCH /api/v1/provinces/{id}` **فقط در کپی موقت** به handler موجود وصل شد و سرور موقت روی loopback اجرا شد؛ checkout اصلی بدون تغییر و PATCH در آن غیرفعال ماند.
+
+#### وضعیت تأیید
+
+- **بازبینی ایستا و Build:** `git diff --check` بدون خطا. `src/web/httprouter.cpp`، `src/web/httprouter.h`، `src/main.cpp`، `CMakeLists.txt` و `database/` نسبت به `f7e65a2` بدون تغییر؛ جست‌وجوی ایستا هیچ ثبت مسیر `PATCH`/`updateProvince` در Router اصلی نشان نداد. Build برنامه در مسیر موجود `/home/it4850/Projects/build-CoreBanking-Desktop-Debug` با `cmake --build ... -j2` موفق بود (`[100%] Built target CoreBanking`). هدف تستی حاوی `FakeProvinceRepository` (`tests/statement_http_500_test.cpp`) نیز آفلاین با `g++ -std=c++17 -fPIC` و Qt5Core/Qt5Sql/Qt5Network کامپایل و لینک شد (exit 0)؛ این کامپایل فقط سازگاری قرارداد جدید Repository را بررسی می‌کند.
+- **آزمون یکپارچهٔ PATCH — 2026-12-05 (موفق):** از checkout یک کپی موقت بیرون از مخزن ساخته شد و فقط در آن کپی مسیر `PATCH /api/v1/provinces/{id}` به handler موجود وصل شد. سرور فقط روی loopback و پورت جدا (`127.0.0.1:18081`) اجرا شد و به PostgreSQL/QPSQL محلی دیتابیس توسعهٔ `corebanking` متصل بود. پیش از اولین درخواست نوشتنی، مقصد اتصال تأیید شد؛ رمز اتصال ثبت یا افشا نشد.
+- **سناریوهای پوشش‌داده‌شده:** ویرایش فقط `name`، فقط `code` و هر دو → `200` با مقادیر درست در پاسخ؛ GET ماندگاری تغییر و حفظ فیلد ارسال‌نشده و ثابت‌ماندن `countryId` را تأیید کرد. ورودی نامعتبر (بدنهٔ خالی، `countryId`/`userId`، `null`/غیررشته‌ای، خالی/بیش‌ازحد) → `400`؛ شناسهٔ ناموجود (که GET نبودنش را تأیید کرده بود) → `404 PROVINCE_NOT_FOUND`؛ کد تکراری در همان کشور → `409 PROVINCE_DUPLICATE`. پس از درخواست‌های ردشده، GET عدم تغییر رکورد هدف را تأیید کرد.
+- **داده‌های ساختگی (حذف نشدند):** کشور `id=2` با کد `997`؛ استان `id=2` با کد `PATCH-A-1205-FINAL`؛ استان `id=3` با کد `PATCH-B-1205`. سرور موقت در پایان متوقف شد.
+- **آزموده‌نشده:** خطای واقعی `500`، خطای پیمایش QPSQL در `findById`/`findAll` (دیتابیس عمداً مختل نشد) و هم‌زمانی/رقابت PATCH. نگاشت `23505` به constraint غیر از `uq_province_country_code` نیز آزموده نشد.
+- هیچ Migration/تغییر Schema، درخواست مالی، حذف دادهٔ تستی یا نوشتن Git انجام نشد.
+
 ## 19. قاعده پایانی تاریخچه
 
 History شاهد اتفاقات گذشته است. برای هر نتیجه، محیط و محدوده آزمون مشخص شود. اگر کاربر وضعیت جدیدی از تست تأیید کرد، وضعیت خلاصه باید به‌روز شود، ولی نباید جزئیات نامشخص مانند نام دیتابیس، پاسخ HTTP یا خروجی SQL حدس زده شود.

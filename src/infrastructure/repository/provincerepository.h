@@ -22,6 +22,13 @@ public:
         QVector<Province>& provinces
     ) override;
 
+    UpdateResult update(
+        long long id,
+        const std::optional<QString>& code,
+        const std::optional<QString>& name,
+        Province& province
+    ) override;
+
 private:
     QSqlDatabase db;
 };

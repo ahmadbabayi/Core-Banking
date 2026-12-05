@@ -5,6 +5,8 @@
 #include "../infrastructure/repository/iprovincerepository.h"
 #include <QVector>
 
+#include <optional>
+
 class ProvinceService
 {
 public:
@@ -30,6 +32,15 @@ public:
         InternalError
     };
 
+    enum class UpdateResult
+    {
+        Success,
+        InvalidInput,
+        NotFound,
+        Conflict,
+        InternalError
+    };
+
     explicit ProvinceService(
         IProvinceRepository& provinceRepository
     );
@@ -48,6 +59,13 @@ public:
 
     ListResult findAllProvinces(
         QVector<Province>& provinces
+    );
+
+    UpdateResult updateProvince(
+        long long id,
+        const std::optional<QString>& code,
+        const std::optional<QString>& name,
+        Province& updatedProvince
     );
 
 private:

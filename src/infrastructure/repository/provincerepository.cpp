@@ -3,6 +3,7 @@
 #include <QDebug>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QStringList>
 #include <QVariant>
 
 ProvinceRepository::ProvinceRepository(
@@ -95,6 +96,17 @@ ProvinceRepository::findById(
 
     if (!query.next())
     {
+        const QSqlError error = query.lastError();
+
+        if (error.isValid())
+        {
+            qDebug()
+                << "ProvinceRepository::findById failed:"
+                << error.text();
+
+            return FindResult::DatabaseError;
+        }
+
         return FindResult::NotFound;
     }
 
@@ -144,5 +156,107 @@ ProvinceRepository::findAll(
         );
     }
 
+    const QSqlError error = query.lastError();
+
+    if (error.isValid())
+    {
+        qDebug()
+            << "ProvinceRepository::findAll failed:"
+            << error.text();
+
+        provinces.clear();
+
+        return ListResult::DatabaseError;
+    }
+
     return ListResult::Success;
+}
+
+IProvinceRepository::UpdateResult
+ProvinceRepository::update(
+    long long id,
+    const std::optional<QString>& code,
+    const std::optional<QString>& name,
+    Province& province
+)
+{
+    QStringList assignments;
+
+    if (code.has_value())
+    {
+        assignments.append("code = :code");
+    }
+
+    if (name.has_value())
+    {
+        assignments.append("name = :name");
+    }
+
+    if (assignments.isEmpty())
+    {
+        return UpdateResult::DatabaseError;
+    }
+
+    QSqlQuery query(db);
+
+    query.prepare(
+        "UPDATE province "
+        "SET " + assignments.join(", ") + " "
+        "WHERE id = :id "
+        "RETURNING id, country_id, code, name"
+    );
+
+    if (code.has_value())
+    {
+        query.bindValue(":code", *code);
+    }
+
+    if (name.has_value())
+    {
+        query.bindValue(":name", *name);
+    }
+
+    query.bindValue(":id", id);
+
+    if (!query.exec())
+    {
+        const QSqlError error = query.lastError();
+        const QString errorCode = error.nativeErrorCode();
+
+        qDebug()
+            << "ProvinceRepository::update failed:"
+            << error.text();
+
+        if (errorCode == "23505")
+        {
+            return UpdateResult::Conflict;
+        }
+
+        return UpdateResult::DatabaseError;
+    }
+
+    if (!query.next())
+    {
+        const QSqlError error = query.lastError();
+
+        if (error.isValid())
+        {
+            qDebug()
+                << "ProvinceRepository::update failed:"
+                << error.text();
+
+            return UpdateResult::DatabaseError;
+        }
+
+        return UpdateResult::NotFound;
+    }
+
+    province = Province(
+        query.value("id").toLongLong(),
+        query.value("country_id").toLongLong(),
+        query.value("code").toString(),
+        query.value("name").toString()
+    );
+
+    return UpdateResult::Success;
 }

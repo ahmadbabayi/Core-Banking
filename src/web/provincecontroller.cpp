@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QJsonValue>
+#include <QStringList>
 
 QJsonObject ProvinceController::provinceToJson(
     const Province& province
@@ -190,6 +191,196 @@ HttpResponse ProvinceController::createProvince(
         };
 
     case ProvinceService::CreateResult::InternalError:
+        return {
+            "500 Internal Server Error",
+            ApiResponse::error(
+                "INTERNAL_SERVER_ERROR",
+                "Internal server error"
+            )
+        };
+    }
+
+    return {
+        "500 Internal Server Error",
+        ApiResponse::error(
+            "INTERNAL_SERVER_ERROR",
+            "Internal server error"
+        )
+    };
+}
+
+HttpResponse ProvinceController::updateProvince(
+    long long provinceId,
+    const QByteArray& body
+)
+{
+    QJsonParseError parseError;
+
+    const QJsonDocument document =
+        QJsonDocument::fromJson(body, &parseError);
+
+    if (parseError.error != QJsonParseError::NoError)
+    {
+        return {
+            "400 Bad Request",
+            ApiResponse::error(
+                "INVALID_JSON",
+                "Invalid JSON request body"
+            )
+        };
+    }
+
+    if (!document.isObject())
+    {
+        return {
+            "400 Bad Request",
+            ApiResponse::error(
+                "INVALID_JSON_OBJECT",
+                "JSON object expected"
+            )
+        };
+    }
+
+    const QJsonObject object = document.object();
+
+    if (object.isEmpty())
+    {
+        return {
+            "400 Bad Request",
+            ApiResponse::error(
+                "PROVINCE_REQUIRED_FIELDS",
+                "At least one of code or name is required"
+            )
+        };
+    }
+
+    const QStringList keys = object.keys();
+
+    for (const QString& key : keys)
+    {
+        if (key != "code" && key != "name")
+        {
+            return {
+                "400 Bad Request",
+                ApiResponse::error(
+                    "PROVINCE_UNKNOWN_FIELD",
+                    "Only code and name can be updated"
+                )
+            };
+        }
+    }
+
+    std::optional<QString> code;
+    std::optional<QString> name;
+
+    if (object.contains("code"))
+    {
+        const QJsonValue codeValue = object.value("code");
+
+        if (!codeValue.isString())
+        {
+            return {
+                "400 Bad Request",
+                ApiResponse::error(
+                    "PROVINCE_INVALID_DATA",
+                    "code must be a non-empty string"
+                )
+            };
+        }
+
+        code = codeValue.toString().trimmed();
+    }
+
+    if (object.contains("name"))
+    {
+        const QJsonValue nameValue = object.value("name");
+
+        if (!nameValue.isString())
+        {
+            return {
+                "400 Bad Request",
+                ApiResponse::error(
+                    "PROVINCE_INVALID_DATA",
+                    "name must be a non-empty string"
+                )
+            };
+        }
+
+        name = nameValue.toString().trimmed();
+    }
+
+    if ((code.has_value() && code->isEmpty()) ||
+        (name.has_value() && name->isEmpty()))
+    {
+        return {
+            "400 Bad Request",
+            ApiResponse::error(
+                "PROVINCE_INVALID_DATA",
+                "code and name must not be empty"
+            )
+        };
+    }
+
+    if ((code.has_value() && code->size() > 20) ||
+        (name.has_value() && name->size() > 100))
+    {
+        return {
+            "400 Bad Request",
+            ApiResponse::error(
+                "PROVINCE_INVALID_DATA",
+                "Province code must not exceed 20 characters and name must not exceed 100 characters"
+            )
+        };
+    }
+
+    Province updatedProvince;
+
+    const ProvinceService::UpdateResult result =
+        provinceService.updateProvince(
+            provinceId,
+            code,
+            name,
+            updatedProvince
+        );
+
+    switch (result)
+    {
+    case ProvinceService::UpdateResult::Success:
+        return {
+            "200 OK",
+            ApiResponse::success(
+                provinceToJson(updatedProvince)
+            )
+        };
+
+    case ProvinceService::UpdateResult::InvalidInput:
+        return {
+            "400 Bad Request",
+            ApiResponse::error(
+                "PROVINCE_INVALID_DATA",
+                "Invalid province data"
+            )
+        };
+
+    case ProvinceService::UpdateResult::NotFound:
+        return {
+            "404 Not Found",
+            ApiResponse::error(
+                "PROVINCE_NOT_FOUND",
+                "Province not found"
+            )
+        };
+
+    case ProvinceService::UpdateResult::Conflict:
+        return {
+            "409 Conflict",
+            ApiResponse::error(
+                "PROVINCE_DUPLICATE",
+                "Province code already exists for this country"
+            )
+        };
+
+    case ProvinceService::UpdateResult::InternalError:
         return {
             "500 Internal Server Error",
             ApiResponse::error(

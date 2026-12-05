@@ -18,6 +18,11 @@ public:
         const QByteArray& body
     );
 
+    HttpResponse updateProvince(
+        long long provinceId,
+        const QByteArray& body
+    );
+
     HttpResponse getProvinceById(
         long long provinceId
     );

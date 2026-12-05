@@ -99,6 +99,7 @@ public:
     SaveResult save(Province&) override { return SaveResult::DatabaseError; }
     FindResult findById(long long, Province&) override { return FindResult::NotFound; }
     ListResult findAll(QVector<Province>&) override { return ListResult::DatabaseError; }
+    UpdateResult update(long long, const std::optional<QString>&, const std::optional<QString>&, Province&) override { return UpdateResult::NotFound; }
 };
 
 class FakeCityRepository : public ICityRepository

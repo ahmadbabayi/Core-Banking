@@ -127,3 +127,75 @@ ProvinceService::findAllProvinces(
 
     return ListResult::InternalError;
 }
+
+ProvinceService::UpdateResult
+ProvinceService::updateProvince(
+    long long id,
+    const std::optional<QString>& code,
+    const std::optional<QString>& name,
+    Province& updatedProvince
+)
+{
+    if (id <= 0)
+    {
+        return UpdateResult::NotFound;
+    }
+
+    std::optional<QString> normalizedCode;
+    std::optional<QString> normalizedName;
+
+    if (code.has_value())
+    {
+        const QString value = code->trimmed();
+
+        if (value.isEmpty() || value.size() > 20)
+        {
+            return UpdateResult::InvalidInput;
+        }
+
+        normalizedCode = value;
+    }
+
+    if (name.has_value())
+    {
+        const QString value = name->trimmed();
+
+        if (value.isEmpty() || value.size() > 100)
+        {
+            return UpdateResult::InvalidInput;
+        }
+
+        normalizedName = value;
+    }
+
+    if (!normalizedCode.has_value() &&
+        !normalizedName.has_value())
+    {
+        return UpdateResult::InvalidInput;
+    }
+
+    const IProvinceRepository::UpdateResult result =
+        provinceRepository.update(
+            id,
+            normalizedCode,
+            normalizedName,
+            updatedProvince
+        );
+
+    switch (result)
+    {
+    case IProvinceRepository::UpdateResult::Success:
+        return UpdateResult::Success;
+
+    case IProvinceRepository::UpdateResult::NotFound:
+        return UpdateResult::NotFound;
+
+    case IProvinceRepository::UpdateResult::Conflict:
+        return UpdateResult::Conflict;
+
+    case IProvinceRepository::UpdateResult::DatabaseError:
+        return UpdateResult::InternalError;
+    }
+
+    return UpdateResult::InternalError;
+}

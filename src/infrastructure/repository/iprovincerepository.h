@@ -4,6 +4,8 @@
 #include "../../domain/province.h"
 #include <QVector>
 
+#include <optional>
+
 class IProvinceRepository
 {
 public:
@@ -28,6 +30,14 @@ public:
         DatabaseError
     };
 
+    enum class UpdateResult
+    {
+        Success,
+        NotFound,
+        Conflict,
+        DatabaseError
+    };
+
     virtual ~IProvinceRepository() = default;
 
     virtual SaveResult save(Province& province) = 0;
@@ -39,6 +49,13 @@ public:
 
     virtual ListResult findAll(
         QVector<Province>& provinces
+    ) = 0;
+
+    virtual UpdateResult update(
+        long long id,
+        const std::optional<QString>& code,
+        const std::optional<QString>& name,
+        Province& province
     ) = 0;
 };
 
