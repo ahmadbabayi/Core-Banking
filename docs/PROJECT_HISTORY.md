@@ -3742,6 +3742,12 @@ SELECT count(*) FROM public.journal WHERE transaction_id = :transaction_id;
 - **آزموده‌نشده:** خطای واقعی `500`، خطای پیمایش QPSQL در `findById`/`findAll` (دیتابیس عمداً مختل نشد) و هم‌زمانی/رقابت PATCH. نگاشت `23505` به constraint غیر از `uq_province_country_code` نیز آزموده نشد.
 - هیچ Migration/تغییر Schema، درخواست مالی، حذف دادهٔ تستی یا نوشتن Git انجام نشد.
 
+### 18.55 هویت، مجوز و حسابرسی — قراردادها بدون اتصال تولید
+
+- مبنا: `951078b0c88aad55b52d6efd5ed29c0622505962`. فایل‌ها: `actorcontext.h`، `iauthorizationdecider.h`، `auditevent.h` و `iauditeventrepository.h` در `src/application/contracts/`؛ تست مستقل `tests/authorization_audit_contracts_test.cpp` و دو سند پروژه.
+- تست Fake، عبور هویت و محدودهٔ انتقال، تفکیک رد از عدم دسترسی، و انتقال نتیجهٔ درج حسابرسی را بررسی می‌کند. آزمون تراکنش واقعی، احراز هویت، rollback یا enforcement روی مسیرهای فعال نیست.
+- پچ روی snapshot مبنا از نظر قابلیت اعمال بررسی شد (`git apply --check --whitespace=error-all` موفق) و فقط در یک کپی موقت از `951078b` اعمال شد؛ checkout کاری تغییر نکرد. در آن کپی موقت، Configure و Build پروژه با CMake/Unix Makefiles/Debug و Qt 5.15.8 و g++ 12.2.0 موفق بود، تست `tests/authorization_audit_contracts_test.cpp` جداگانه با C++17 و Qt5Core کامپایل شد و باینری آن اجرا شد؛ هر ۸ بررسی پاس شد. این نتیجه فقط قراردادهای Fake را تأیید می‌کند و احراز هویت واقعی، اعمال مجوز روی API یا rollback تراکنشی را تأیید نمی‌کند و به checkout کاری نسبت داده نمی‌شود. هیچ API یا دیتابیس فراخوانی نشد، شناسهٔ کسب‌وکاری تولید نشد و Schema، Router و عملیات مالی تغییری نکردند. `PATCH Province` همچنان غیرفعال است.
+
 ## 19. قاعده پایانی تاریخچه
 
 History شاهد اتفاقات گذشته است. برای هر نتیجه، محیط و محدوده آزمون مشخص شود. اگر کاربر وضعیت جدیدی از تست تأیید کرد، وضعیت خلاصه باید به‌روز شود، ولی نباید جزئیات نامشخص مانند نام دیتابیس، پاسخ HTTP یا خروجی SQL حدس زده شود.
