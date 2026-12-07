@@ -12,7 +12,9 @@
 
 ## راهنمای سریع عامل
 
-### وضعیت جاری — 2026-12-05
+### وضعیت جاری — 2026-12-06
+
+- **Migrationهای 020 و 021 — عامل تراکنش و رویداد حسابرسی (2026-12-06):** دو Migration `database/schema/020_transaction_actor.sql` و `database/schema/021_audit_event.sql` روی دیتابیس توسعهٔ محلی `corebanking` با `COMMIT` موفق اعمال شدند. Migration 020 سه ستون `actor_identity_namespace`، `actor_kind` و `actor_id` را به `public."transaction"` اضافه می‌کند؛ هر سه nullable هستند و داده‌های تاریخی backfill نشده‌اند (NULL می‌مانند). دو قید `transaction_actor_all_or_none_chk` (یا هر سه NULL یا هر سه غیرNULL) و `transaction_actor_values_chk` (غیرفضای‌سفید و `actor_kind IN ('PERSON','SERVICE')`) اعمال شدند. Migration 021 جدول `public.audit_event`، Sequence هویت `audit_event_id_seq`، کلید اصلی `audit_event_pkey` و ایندکس `audit_event_resource_history_idx` روی `(resource_type, resource_id, occurred_at, id)` را می‌سازد. **تأیید وضعیت دیتابیس:** وجود سه ستون nullable عامل، جدول `public.audit_event` و ایندکس `audit_event_resource_history_idx` با پرس‌وجوهای فقط‌خواندنی پس از اجرای Migrationها تأیید شد. **تطبیق snapshot:** `database/CURRENT_SCHEMA.sql` جداگانه با تعریف Migrationها تطبیق داده شد؛ این تطبیق فقط هم‌خوانی متن snapshot با تعریف Migrationهاست و تأیید مالکیت یا مجوزها نیست. مالک `audit_event` نقش `corebanking` است؛ در مجوزهای مستقیم جدول، `corebanking_reader` فقط `SELECT` دارد. **مورد باز:** `REVOKE` دسترسی از `PUBLIC` دسترسی نقش مالک `corebanking` را به `INSERT` محدود نمی‌کند. پیش از فعال‌سازی نوشتن حسابرسی از برنامه، نقش اجرایی نویسنده باید غیرمالک باشد و روی `audit_event` فقط مجوز مؤثر `INSERT` داشته باشد؛ این شرط هنوز برآورده نشده است. عامل `test` هنوز پیاده‌سازی نشده و `PATCH Province` تا تکمیل احراز هویت، مجوز، ثبت اتمیک تغییر و رویداد حسابرسی، و آزمون rollback غیرفعال می‌ماند؛ آزمون‌های درج عامل، replay و rollback هنوز انجام نشده‌اند.
 
 - **قرارداد هویت، مجوز و حسابرسی — مرحلهٔ اول:** `ActorContext` هویت پایدار عامل و سرویس واسطهٔ تأییدشده را منتقل می‌کند و خودش احراز هویت نمی‌کند. `IAuthorizationDecider` برای عملیات و محدودهٔ نوع‌دار، `Allowed`، `Denied` یا `Unavailable` برمی‌گرداند؛ فقط `Allowed` اجازهٔ ادامه می‌دهد. `IAuditEventRepository` فقط قرارداد درج است؛ موفقیت درج به معنی تأیید commit نیست. هیچ پیاده‌سازی تولید، اتصال به Router، تغییر Unit of Work یا تغییر Schema در این مرحله وجود ندارد. `PATCH Province` همچنان غیرفعال است. Configure و Build پروژه و کامپایل و اجرای تست Fake مستقل روی یک کپی موقتِ پچ‌شده از `951078b` موفق بودند و هر ۸ بررسی پاس شد؛ این نتیجه احراز هویت واقعی، اعمال مجوز روی API یا rollback تراکنشی را تأیید نمی‌کند و به checkout کاری نسبت داده نمی‌شود.
 
@@ -763,6 +765,8 @@ Migrationهای تاریخی شناخته‌شده:
 - `017_hold_idempotency.sql`
 - `018_hold_event_fingerprint.sql`
 - `019_withdrawal_overdraft_policy.sql`
+- `020_transaction_actor.sql`
+- `021_audit_event.sql`
 
 این فهرست سابقه تغییرات است؛ وضعیت اعمال Migration در هر محیط باید جداگانه تأیید شود. جزئیات اجرا، تاریخ و اشیای هر Migration در `PROJECT_HISTORY.md` بخش 3 و گزارش‌های Hold نگهداری می‌شود.
 
@@ -771,6 +775,8 @@ Migrationهای تاریخی شناخته‌شده:
 - Migration 017 ستون‌های Idempotency Hold و ایندکس `uq_hold_api_idempotency` را اضافه می‌کند؛ اجرای موفق در 2026-11-01 تأیید شده است.
 - Migration 018 ستون‌های Metadata، Constraintها، توابع Canonicalization و Trigger جدید Event را اضافه می‌کند؛ اجرای موفق با COMMIT در 2026-11-11 تأیید شده، `CURRENT_SCHEMA.sql` از دیتابیس واقعی به‌روز شده و دامپ پیش از 018 در `database/backups` موجود است.
 - Migration 019 سه جدول سیاست اضافه‌برداشت فقط‌برداشت (`product_overdraft_activation`، `product_overdraft_policy`، `account_overdraft_grant`) و Trigger/Constraintهای آن را اضافه می‌کند؛ روی دیتابیس توسعه اعمال و در برابر catalogها تأیید شده است. `database/CURRENT_SCHEMA.sql` در snapshot فعلی (HEAD `3424a3f`) این سه جدول و Trigger/Constraintهای نگهبان آن‌ها را شامل می‌شود و در مرحلهٔ Fee Service v1 تغییر نکرد.
+- Migration 020 سه ستون `actor_identity_namespace`، `actor_kind` و `actor_id` را به `public."transaction"` اضافه می‌کند؛ هر سه nullable‌اند، هیچ backfill انجام نشده و دو قید `transaction_actor_all_or_none_chk` و `transaction_actor_values_chk` اعمال می‌شوند. روی دیتابیس توسعه اعمال شد و وجود آن با پرس‌وجوهای فقط‌خواندنی تأیید شد؛ `database/CURRENT_SCHEMA.sql` جداگانه با تعریف Migration تطبیق داده شد.
+- Migration 021 جدول `public.audit_event`، Sequence هویت `audit_event_id_seq`، کلید اصلی و ایندکس `audit_event_resource_history_idx` را می‌سازد. روی دیتابیس توسعه اعمال شد و وجود جدول و ایندکس با پرس‌وجوهای فقط‌خواندنی تأیید شد؛ `database/CURRENT_SCHEMA.sql` جداگانه با تعریف Migration تطبیق داده شد و این تطبیق تأیید مالکیت یا مجوزها نیست. مالک جدول `corebanking` و مجوز مستقیم `corebanking_reader` فقط `SELECT` است. **مورد باز:** `REVOKE` از `PUBLIC` دسترسی نقش مالک `corebanking` را به `INSERT` محدود نمی‌کند؛ پیش از فعال‌سازی نوشتن حسابرسی از برنامه، نقش اجرایی نویسنده باید غیرمالک باشد و روی `audit_event` فقط مجوز مؤثر `INSERT` داشته باشد. این شرط هنوز برآورده نشده است.
 
 ## 18. وضعیت قابلیت‌ها و کارهای باقی‌مانده
 

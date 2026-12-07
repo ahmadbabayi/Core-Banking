@@ -3748,6 +3748,41 @@ SELECT count(*) FROM public.journal WHERE transaction_id = :transaction_id;
 - تست Fake، عبور هویت و محدودهٔ انتقال، تفکیک رد از عدم دسترسی، و انتقال نتیجهٔ درج حسابرسی را بررسی می‌کند. آزمون تراکنش واقعی، احراز هویت، rollback یا enforcement روی مسیرهای فعال نیست.
 - پچ روی snapshot مبنا از نظر قابلیت اعمال بررسی شد (`git apply --check --whitespace=error-all` موفق) و فقط در یک کپی موقت از `951078b` اعمال شد؛ checkout کاری تغییر نکرد. در آن کپی موقت، Configure و Build پروژه با CMake/Unix Makefiles/Debug و Qt 5.15.8 و g++ 12.2.0 موفق بود، تست `tests/authorization_audit_contracts_test.cpp` جداگانه با C++17 و Qt5Core کامپایل شد و باینری آن اجرا شد؛ هر ۸ بررسی پاس شد. این نتیجه فقط قراردادهای Fake را تأیید می‌کند و احراز هویت واقعی، اعمال مجوز روی API یا rollback تراکنشی را تأیید نمی‌کند و به checkout کاری نسبت داده نمی‌شود. هیچ API یا دیتابیس فراخوانی نشد، شناسهٔ کسب‌وکاری تولید نشد و Schema، Router و عملیات مالی تغییری نکردند. `PATCH Province` همچنان غیرفعال است.
 
+### 18.56 Migrationهای 020 و 021 — عامل تراکنش و رویداد حسابرسی — 2026-12-06
+
+#### دامنه و مبنا
+
+- دو فایل Migration از پیش‌نویس‌های تأییدشده ساخته و سپس توسط کاربر روی دیتابیس توسعهٔ محلی `corebanking` اعمال شدند. این بخش فقط ثبت نتیجه و به‌روزرسانی مستندات است؛ در این مرحله هیچ SQL یا Migration اجرا نشد و هیچ اتصال دیتابیسی برقرار نشد.
+- فایل‌های Migration: `database/schema/020_transaction_actor.sql` و `database/schema/021_audit_event.sql`.
+- تغییر کاربر (پیش از ویرایش مستندات): `database/CURRENT_SCHEMA.sql` پس از اجرای Migrationها از دیتابیس واقعی دوباره دامپ شده بود. این تغییر حفظ شد و در این مرحله بازنویسی نشد.
+
+#### تغییر Schema
+
+- Migration 020: افزودن سه ستون `actor_identity_namespace`، `actor_kind` و `actor_id` (هر سه `text` و nullable) به `public."transaction"` بدون backfill. دو قید: `transaction_actor_all_or_none_chk` (یا هر سه NULL یا هر سه غیرNULL) و `transaction_actor_values_chk` (مقدار غیرفضای‌سفید و `actor_kind IN ('PERSON','SERVICE')`).
+- Migration 021: ساخت جدول `public.audit_event` با ستون‌های هویت عامل، سرویس فراخوان، action/resource/outcome، `correlation_id` و `changes jsonb`؛ Sequence هویت `audit_event_id_seq` (`GENERATED ALWAYS AS IDENTITY`)، کلید اصلی `audit_event_pkey` و ایندکس `audit_event_resource_history_idx` روی `(resource_type, resource_id, occurred_at, id)`. تعریف Migration همهٔ قیدهای CHECK مربوط را مشخص می‌کند.
+
+#### تطبیق snapshot با تعریف Migrationها (جدا از تأیید وضعیت دیتابیس)
+
+- این تطبیق جدا از تأیید وضعیت دیتابیس است و فقط هم‌خوانی متن `database/CURRENT_SCHEMA.sql` با تعریف هر دو Migration را نشان می‌دهد؛ نه تأیید مالکیت و نه تأیید مجوزها.
+- `database/CURRENT_SCHEMA.sql` با محتوای هر دو Migration تطبیق داده شد: ستون‌های عامل تراکنش (بدون NOT NULL)، دو قید عامل، جدول `audit_event`، Sequence هویت، کلید اصلی و ایندکس همه حاضرند.
+- تفاوت‌های دیگر snapshot فقط توکن‌های `\restrict`/`\unrestrict` دامپ و یک ویرگول انتهایی در فهرست قیدهای `transaction` بودند که پیامد طبیعی دامپ مجدد است؛ هیچ تغییر نامرتبط یا شیء خارج از دامنهٔ 020/021 دیده نشد.
+- snapshot مالک و ACL را ثبت نمی‌کند (دامپ با `Owner: -` و بدون بخش GRANT/REVOKE)؛ بنابراین مالکیت و مجوزها از بررسی فقط‌خواندنی پس از اجرا می‌آید، نه از این تطبیق.
+
+#### وضعیت تأیید
+
+- اجرای هر دو Migration روی `corebanking` با `COMMIT` موفق، طبق تأیید کاربر.
+- بررسی پس از اجرا با پرس‌وجوهای فقط‌خواندنی: ستون‌های `actor_identity_namespace`/`actor_kind`/`actor_id` در `public."transaction"` موجود و هر سه nullable‌اند؛ داده‌های تاریخی backfill نشده‌اند. جدول `public.audit_event` و ایندکس `audit_event_resource_history_idx` موجودند.
+- مالک `audit_event` نقش `corebanking` است و در مجوزهای مستقیم جدول، `corebanking_reader` فقط `SELECT` دارد.
+- **مورد باز:** `REVOKE` دسترسی از `PUBLIC` دسترسی نقش مالک `corebanking` را به `INSERT` محدود نمی‌کند. پیش از فعال‌سازی نوشتن حسابرسی از برنامه، نقش اجرایی نویسنده باید غیرمالک باشد و روی `audit_event` فقط مجوز مؤثر `INSERT` داشته باشد؛ این شرط هنوز برآورده نشده است.
+- عامل `test` هنوز پیاده‌سازی نشده و `PATCH Province` تا تکمیل احراز هویت، مجوز، ثبت اتمیک تغییر و رویداد حسابرسی، و آزمون rollback غیرفعال می‌ماند. آزمون‌های درج عامل، replay و rollback هنوز انجام نشده‌اند.
+
+#### فایل‌های مستندات تغییرکرده
+
+- `docs/PROJECT_CONTEXT.md`
+- `docs/PROJECT_HISTORY.md`
+
+هیچ فایل Migration، snapshot یا کد در این مرحله ویرایش نشد و هیچ staging/commit/push انجام نشد.
+
 ## 19. قاعده پایانی تاریخچه
 
 History شاهد اتفاقات گذشته است. برای هر نتیجه، محیط و محدوده آزمون مشخص شود. اگر کاربر وضعیت جدیدی از تست تأیید کرد، وضعیت خلاصه باید به‌روز شود، ولی نباید جزئیات نامشخص مانند نام دیتابیس، پاسخ HTTP یا خروجی SQL حدس زده شود.
