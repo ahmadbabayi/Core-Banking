@@ -3783,6 +3783,51 @@ SELECT count(*) FROM public.journal WHERE transaction_id = :transaction_id;
 
 هیچ فایل Migration، snapshot یا کد در این مرحله ویرایش نشد و هیچ staging/commit/push انجام نشد.
 
+### 18.57 آداپتور هویت آزمایشی `test` — مرحلهٔ اول، غیرفعال و متصل‌نشده — 2026-12-07
+
+#### دامنه و مبنا
+
+- مبنای کار `ceb0df3` بود؛ `git status --short` پیش از شروع خالی و `HEAD` برابر همان Commit بود.
+- هدف: ساخت آداپتور `test` در کد، طوری که بعداً با آداپتور احراز هویت واقعی جایگزین شود؛ بدون اتصال به API یا عملیات مالی.
+- خارج از دامنه و انجام‌نشده: تغییر `main`/Router برای فعال‌سازی، تغییر رفتار عملیات مالی، فعال‌کردن `PATCH Province`، تغییر نقش/مجوز PostgreSQL، اتصال به دیتابیس، تغییر Schema، اجرای دوبارهٔ Migrationهای 020/021، و هر `git add`/commit/push.
+
+#### فایل‌های تغییرکرده
+
+- فایل جدید `src/web/actorcontextresolver.h` — قرارداد مرز HTTP.
+- فایل جدید `src/web/testactorcontextresolver.h` و `src/web/testactorcontextresolver.cpp` — آداپتور آزمایشی.
+- `CMakeLists.txt` — فقط ثبت سه فایل بالا در target موجود؛ بدون wiring.
+- فایل تست جدید `tests/test_actor_context_resolver_test.cpp` (پوشهٔ `tests/` در `.gitignore` است و در `git status` عادی دیده نمی‌شود).
+- `docs/PROJECT_CONTEXT.md` و `docs/PROJECT_HISTORY.md`.
+
+#### رفتار قرارداد و آداپتور
+
+- قرارداد `HttpBoundary::IActorContextResolver` ورودی `RequestIdentityFacts` را می‌گیرد: آدرس peer (که باید از سوکت پذیرفته‌شده بیاید، نه `X-Forwarded-For`) و `std::optional<QByteArray>` برای هدر `Authorization` که حضور را صریح مدل می‌کند (`nullopt` = غایب، `QByteArray()` = حاضر ولی خالی).
+- نتیجهٔ resolve صریح است: `ActorResolutionStatus::Resolved` همراه `ActorContext`، یا `ActorResolutionStatus::NoIdentity` بدون عامل. resolve کردن هویت مجوز اجرا نیست و به `IAuthorizationDecider` جدا نیاز دارد.
+- `TestActorContextResolver(bool enabled)` فقط با فعال‌سازی صریح کار می‌کند. در حالت فعال، تنها برای peer واقعی loopback (IPv4، IPv6 و IPv4-mapped) و در نبود کامل هدر `Authorization`، عامل ثابت `corebanking-development / PERSON / test` را بدون سرویس واسطه برمی‌گرداند.
+- شناسهٔ هم‌بستگی سمت سرور با `QUuid::createUuid()` ساخته می‌شود؛ شناسهٔ عامل از بدنه یا هدر دلخواه درخواست خوانده نمی‌شود.
+- هدر `Authorization` حاضر (حتی خالی یا با مقدار جعلی) یا peer غیرمحلی/ناشناخته → `NoIdentity`. بنابراین آداپتور fallback احراز هویت ناموفق نیست.
+- آداپتور به `main`، Router یا هیچ عملیات مالی متصل نشده و در wiring برنامه غیرفعال است.
+
+#### آزمون مستقل
+
+- فایل `tests/test_actor_context_resolver_test.cpp` با g++ و Qt5Core/Qt5Network جداگانه کامپایل و اجرا شد (خارج از CMake و بدون افزودن به `main`).
+- دستور: `g++ -std=c++17 -fPIC tests/test_actor_context_resolver_test.cpp src/web/testactorcontextresolver.cpp -o /tmp/opencode/test_actor_context_resolver $(pkg-config --cflags --libs Qt5Core Qt5Network)`
+- نتیجهٔ واقعی: هر ۱۵ بررسی پاس شد و خروجی `ALL CHECKS PASSED` با کد خروج `0` بود. پوشش: حالت غیرفعال؛ loopback IPv4 `127.0.0.1`، محدودهٔ `127.5.6.7`، IPv6 `::1` و mapped `::ffff:127.0.0.1`؛ peer غیرمحلی IPv4/IPv6 و آدرس null؛ هدر `Authorization` حاضر با مقدار، حاضر ولی خالی، و مقدار جعلی؛ هویت ثابت `corebanking-development/PERSON/test` بدون سرویس واسطه؛ و تولید مستقل شناسهٔ هم‌بستگی در دو resolve.
+- این آزمون فقط رفتار آداپتور را تأیید می‌کند؛ احراز هویت واقعی، اتصال HTTP، اعمال مجوز یا ثبت حسابرسی را تأیید نمی‌کند.
+
+#### Build
+
+- دستور مجاز: `cmake --build /home/it4850/Projects/build-CoreBanking-Desktop-Debug -j2`
+- چون `CMakeLists.txt` تغییر کرده بود، CMake به‌صورت خودکار Configure/Generate را دوباره اجرا کرد و سپس `src/web/testactorcontextresolver.cpp.o` کامپایل و `CoreBanking` لینک شد؛ خروجی نهایی `[100%] Built target CoreBanking` با کد خروج `0`. هیچ build directory جدیدی ساخته نشد.
+
+#### وضعیت تأیید و محدودیت‌ها
+
+- آداپتور پیاده‌سازی، کامپایل و با تست مستقل اجرا شد؛ اما غیرفعال و متصل‌نشده است.
+- احراز هویت واقعی، ثبت عامل در مسیر واریز، ثبت اتمیک رویداد حسابرسی و آزمون replay/rollback کار مرحلهٔ بعد هستند.
+- `PATCH Province` همچنان غیرفعال است.
+- هیچ API یا دیتابیس فراخوانی نشد، شناسهٔ کسب‌وکاری تولید نشد و Schema/نقش/مجوز تغییر نکرد.
+- فایل تست در `tests/` قرار دارد که در `.gitignore` است؛ در `git status --short` عادی دیده نمی‌شود و staging نشد.
+
 ## 19. قاعده پایانی تاریخچه
 
 History شاهد اتفاقات گذشته است. برای هر نتیجه، محیط و محدوده آزمون مشخص شود. اگر کاربر وضعیت جدیدی از تست تأیید کرد، وضعیت خلاصه باید به‌روز شود، ولی نباید جزئیات نامشخص مانند نام دیتابیس، پاسخ HTTP یا خروجی SQL حدس زده شود.

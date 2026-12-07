@@ -197,6 +197,9 @@ add_executable(CoreBanking
     src/web/httprouter.h
     src/web/httprouter.cpp
     src/web/httpresponse.h
+    src/web/actorcontextresolver.h
+    src/web/testactorcontextresolver.h
+    src/web/testactorcontextresolver.cpp
     src/web/branchcontroller.h
     src/web/branchcontroller.cpp
     src/web/citycontroller.h
