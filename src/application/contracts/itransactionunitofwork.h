@@ -3,6 +3,7 @@
 
 #include "iaccountstaterepository.h"
 #include "ibalancerepository.h"
+#include "iauditeventrepository.h"
 #include "iholdrepository.h"
 #include "ijournalrepository.h"
 #include "itransactionrepository.h"
@@ -47,6 +48,9 @@ public:
     virtual IJournalRepository& journals() = 0;
     virtual IAccountStateRepository& accounts() = 0;
     virtual IHoldRepository& holds() = 0;
+    // Audit repository bound to the same connection and transaction as the
+    // business repositories. It does not own the commit.
+    virtual AccessControl::IAuditEventRepository& audits() = 0;
 };
 
 class ITransactionUnitOfWorkFactory

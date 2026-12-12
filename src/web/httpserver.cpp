@@ -2,9 +2,15 @@
 
 #include "httprouter.h"
 #include "apiresponse.h"
+#include "actorcontextresolver.h"
+#include "depositidentitygate.h"
+
+#include "../application/contracts/actorcontext.h"
 
 #include <QTcpSocket>
 #include <QDebug>
+
+#include <optional>
 
 namespace
 {
@@ -54,10 +60,6 @@ void sendHttpResponse(
         << "HTTP response status:"
         << status;
 
-    qDebug()
-        << "HTTP response body:"
-        << body;
-
     socket->write(response);
     socket->flush();
 
@@ -90,10 +92,12 @@ void sendHttpResponse(
 
 HttpServer::HttpServer(
     HttpRouter& router,
+    HttpBoundary::IActorContextResolver* actorContextResolver,
     QObject* parent
 )
     : QTcpServer(parent),
-      router(router)
+      router(router),
+      actorContextResolver(actorContextResolver)
 {
 }
 
@@ -155,11 +159,8 @@ void HttpServer::incomingConnection(
                     headerEnd
                 );
 
-            qDebug()
-                << "HTTP header:"
-                << header;
-
             int contentLength = 0;
+            bool hasAuthorizationHeader = false;
 
             const QList<QByteArray> headerLines =
                 header.split('\n');
@@ -185,8 +186,15 @@ void HttpServer::incomingConnection(
 
                     contentLength =
                         value.toInt();
-
-                    break;
+                }
+                else if (lowerLine.startsWith(
+                             "authorization:"))
+                {
+                    // Presence only. The value is never read, logged, or
+                    // forwarded; it is used solely to know that
+                    // authentication was attempted, which disables the
+                    // development test actor.
+                    hasAuthorizationHeader = true;
                 }
             }
 
@@ -231,10 +239,6 @@ void HttpServer::incomingConnection(
                     firstLineEnd
                 ).trimmed();
 
-            qDebug()
-                << "HTTP request line:"
-                << requestLine;
-
             const QList<QByteArray> parts =
                 requestLine.split(' ');
 
@@ -257,21 +261,6 @@ void HttpServer::incomingConnection(
 
             const QByteArray target =
                 parts.at(1);
-
-            const QByteArray httpVersion =
-                parts.at(2);
-
-            qDebug()
-                << "HTTP method:"
-                << method;
-
-            qDebug()
-                << "HTTP target:"
-                << target;
-
-            qDebug()
-                << "HTTP version:"
-                << httpVersion;
 
             /*
              * Separate URL path from query string.
@@ -308,14 +297,6 @@ void HttpServer::incomingConnection(
                     );
             }
 
-            qDebug()
-                << "HTTP path:"
-                << path;
-
-            qDebug()
-                << "HTTP query:"
-                << query;
-
             /*
              * Extract request body.
              */
@@ -325,9 +306,52 @@ void HttpServer::incomingConnection(
                     contentLength
                 );
 
-            qDebug()
-                << "HTTP request body:"
-                << body;
+            /*
+             * Opt-in development identity mode for POST /api/v1/deposits
+             * only. The mode is OFF when no resolver is configured: the
+             * legacy path is preserved and the deposit carries no actor.
+             *
+             * When a resolver is configured, the accepted socket peer and
+             * Authorization-header presence are the only facts supplied. An
+             * unresolved identity is rejected here, before the router (and
+             * therefore before any UnitOfWork) is reached. The peer address
+             * comes from the accepted socket, never from a forwarded header.
+             * A local proxy can still appear as loopback, so this mode is for
+             * direct local development only and must not be enabled for
+             * proxied traffic.
+             */
+            std::optional<AccessControl::ActorContext> actor;
+
+            if (actorContextResolver != nullptr &&
+                method == "POST" &&
+                path == "/api/v1/deposits")
+            {
+                HttpBoundary::RequestIdentityFacts facts;
+                facts.peerAddress = socket->peerAddress();
+                // Presence is represented explicitly; the value itself is
+                // never retained.
+                facts.authorizationHeader =
+                    hasAuthorizationHeader
+                        ? std::optional<QByteArray>(QByteArray())
+                        : std::nullopt;
+
+                const HttpBoundary::DepositIdentityDecision decision =
+                    HttpBoundary::resolveDepositIdentity(
+                        actorContextResolver, facts);
+
+                if (decision.rejected)
+                {
+                    sendHttpResponse(
+                        socket,
+                        decision.response.status,
+                        decision.response.body
+                    );
+
+                    return;
+                }
+
+                actor = decision.actor;
+            }
 
             /*
              * Delegate routing to HttpRouter.
@@ -337,7 +361,8 @@ void HttpServer::incomingConnection(
                     method,
                     path,
                     query,
-                    body
+                    body,
+                    actor
                 );
 
             sendHttpResponse(

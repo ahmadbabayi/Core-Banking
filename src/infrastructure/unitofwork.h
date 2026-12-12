@@ -13,6 +13,7 @@ class BalanceRepository;
 class JournalRepository;
 class AccountStateRepository;
 class HoldRepository;
+class AuditEventRepository;
 
 class UnitOfWork : public ITransactionUnitOfWork
 {
@@ -32,6 +33,7 @@ public:
     IJournalRepository& journals() override;
     IAccountStateRepository& accounts() override;
     IHoldRepository& holds() override;
+    AccessControl::IAuditEventRepository& audits() override;
 
     bool isActive() const;
     bool isCommitOutcomeUnknown() const;
@@ -58,6 +60,7 @@ private:
     std::unique_ptr<JournalRepository> m_journalRepository;
     std::unique_ptr<AccountStateRepository> m_accountStateRepository;
     std::unique_ptr<HoldRepository> m_holdRepository;
+    std::unique_ptr<AuditEventRepository> m_auditEventRepository;
     State m_state = State::NotStarted;
     bool m_closeConnectionOnDestruct = false;
 };

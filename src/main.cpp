@@ -221,7 +221,14 @@ int main(int argc, char *argv[])
     router.setLedgerInquiryController(&ledgerInquiryController);
     router.setTrialBalanceController(&trialBalanceController);
 
-    // HTTP server
+    // HTTP server.
+    //
+    // Development test identity mode for POST /api/v1/deposits is OFF: no
+    // resolver is supplied, so the legacy deposit path is preserved. To opt in
+    // for direct local development only, construct a
+    // HttpBoundary::TestActorContextResolver(true) (see
+    // web/testactorcontextresolver.h) and pass it as the second argument.
+    // Never enable it for proxied or shared traffic.
     HttpServer server(router);
     const quint16 port = 8080;
     if (!server.listen(QHostAddress::Any, port)) {

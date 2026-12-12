@@ -42,6 +42,12 @@ public:
         OperationError* error
     ) override;
 
+    qint64 createInitiatedWithActor(
+        const Transaction& transaction,
+        const AccessControl::ActorContext& actor,
+        OperationError* error
+    ) override;
+
     bool appendDestinationEntry(
         qint64 transactionId,
         qint64 accountId,
@@ -89,6 +95,11 @@ public:
     ) override;
 
 private:
+    qint64 insertTransaction(
+        const Transaction& transaction,
+        const AccessControl::ActorContext* actor,
+        OperationError* error);
+
     QSqlDatabase db;
 };
 

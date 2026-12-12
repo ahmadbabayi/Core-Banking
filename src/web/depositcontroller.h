@@ -4,14 +4,19 @@
 #include "../application/depositservice.h"
 #include "httpresponse.h"
 
+#include "../application/contracts/actorcontext.h"
+
 #include <QByteArray>
+#include <optional>
 
 class DepositController
 {
 public:
     explicit DepositController(DepositService& service);
 
-    HttpResponse deposit(const QByteArray& body);
+    HttpResponse deposit(
+        const QByteArray& body,
+        const std::optional<AccessControl::ActorContext>& actor);
 
 private:
     DepositService& service;

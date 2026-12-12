@@ -11,6 +11,8 @@
 #include "../src/web/httprouter.h"
 #include "../src/web/apiresponse.h"
 
+#include <optional>
+
 #include "../src/application/accountstatementservice.h"
 #include "../src/application/customerservice.h"
 #include "../src/application/currencyservice.h"
@@ -334,7 +336,8 @@ int main()
         "GET",
         "/api/v1/accounts/5/statement",
         query,
-        QByteArray());
+        QByteArray(),
+        std::nullopt);
 
     std::cout << "status: " << response.status.constData() << '\n';
     std::cout << "body:   " << response.body.constData() << '\n';

@@ -117,6 +117,37 @@ QString channelToString(Transaction::Channel channel)
     return QString();
 }
 
+QString principalKindToString(AccessControl::PrincipalKind kind)
+{
+    switch (kind)
+    {
+    case AccessControl::PrincipalKind::Person:
+        return QStringLiteral("PERSON");
+
+    case AccessControl::PrincipalKind::Service:
+        return QStringLiteral("SERVICE");
+    }
+
+    return QString();
+}
+
+bool principalKindFromString(
+    const QString& value,
+    AccessControl::PrincipalKind* kind)
+{
+    if (kind == nullptr)
+        return false;
+
+    if (value == QStringLiteral("PERSON"))
+        *kind = AccessControl::PrincipalKind::Person;
+    else if (value == QStringLiteral("SERVICE"))
+        *kind = AccessControl::PrincipalKind::Service;
+    else
+        return false;
+
+    return true;
+}
+
 bool typeFromString(const QString& value, Transaction::Type* type)
 {
     if (type == nullptr)
@@ -191,7 +222,8 @@ bool channelFromString(const QString& value, Transaction::Channel* channel)
 bool transactionFromQuery(
     const QSqlQuery& query,
     std::optional<Transaction>* transaction,
-    OperationError* error)
+    OperationError* error,
+    std::optional<AccessControl::PrincipalRef>* actor = nullptr)
 {
     if (transaction == nullptr)
     {
@@ -264,6 +296,34 @@ bool transactionFromQuery(
         query.value(QStringLiteral("updated_at")).toDateTime()
     );
 
+    if (actor != nullptr)
+    {
+        const QVariant namespaceValue =
+            query.value(QStringLiteral("actor_identity_namespace"));
+        const QVariant kindValue =
+            query.value(QStringLiteral("actor_kind"));
+        const QVariant idValue =
+            query.value(QStringLiteral("actor_id"));
+
+        if (namespaceValue.isNull() && kindValue.isNull() && idValue.isNull())
+        {
+            *actor = std::nullopt;
+        }
+        else
+        {
+            AccessControl::PrincipalKind kind;
+            if (!principalKindFromString(kindValue.toString(), &kind))
+            {
+                setError(error, PersistenceErrorCode::InvalidState,
+                      QStringLiteral("Transaction row has an unknown actor kind"));
+                return false;
+            }
+
+            *actor = AccessControl::PrincipalRef{
+                namespaceValue.toString(), kind, idValue.toString()};
+        }
+    }
+
     return true;
 }
 
@@ -282,7 +342,8 @@ TransactionLookupResult findTransaction(
     QSqlDatabase& db,
     const QString& sql,
     const QString& bindName,
-    const QVariant& bindValue)
+    const QVariant& bindValue,
+    bool readActor = false)
 {
     QSqlQuery query(db);
     query.prepare(sql);
@@ -301,14 +362,18 @@ TransactionLookupResult findTransaction(
     }
 
     std::optional<Transaction> transaction;
+    std::optional<AccessControl::PrincipalRef> actor;
     OperationError parseError;
 
-    if (!transactionFromQuery(query, &transaction, &parseError))
+    if (!transactionFromQuery(
+            query, &transaction, &parseError,
+            readActor ? &actor : nullptr))
         return failedLookup(parseError.code, parseError.message);
 
     TransactionLookupResult result;
     result.status = TransactionLookupResult::Status::Found;
     result.transaction = transaction;
+    result.actor = actor;
     return result;
 }
 
@@ -351,12 +416,14 @@ TransactionLookupResult TransactionRepository::findByIdempotencyKeyForUpdate(
             "       amount, currency_id, reverses_transaction_id, initiated_at, "
             "       completed_at, description, reference_number, created_at, "
             "       updated_at, idempotency_key, request_fingerprint, "
-            "       result_code, result_message "
+            "       result_code, result_message, "
+            "       actor_identity_namespace, actor_kind, actor_id "
             "FROM transaction "
             "WHERE channel = 'API' AND idempotency_key = :key "
             "FOR UPDATE"),
         QStringLiteral(":key"),
-        idempotencyKey);
+        idempotencyKey,
+        true);
 }
 
 TransactionLookupResult TransactionRepository::findById(qint64 transactionId)
@@ -531,6 +598,22 @@ qint64 TransactionRepository::createInitiated(
     const Transaction& transaction,
     OperationError* error)
 {
+    return insertTransaction(transaction, nullptr, error);
+}
+
+qint64 TransactionRepository::createInitiatedWithActor(
+    const Transaction& transaction,
+    const AccessControl::ActorContext& actor,
+    OperationError* error)
+{
+    return insertTransaction(transaction, &actor, error);
+}
+
+qint64 TransactionRepository::insertTransaction(
+    const Transaction& transaction,
+    const AccessControl::ActorContext* actor,
+    OperationError* error)
+{
     const QString type = typeToString(transaction.getType());
     const QString status = statusToString(transaction.getStatus());
     const QString channel = channelToString(transaction.getChannel());
@@ -544,8 +627,9 @@ qint64 TransactionRepository::createInitiated(
         return 0;
     }
 
-    QSqlQuery query(db);
-    query.prepare(
+    const bool withActor = actor != nullptr;
+
+    QString columns =
         QStringLiteral(
             "INSERT INTO transaction ("
             "    transaction_number, "
@@ -558,8 +642,10 @@ qint64 TransactionRepository::createInitiated(
             "    description, "
             "    reference_number, "
             "    idempotency_key, "
-            "    request_fingerprint"
-            ") VALUES ("
+            "    request_fingerprint");
+
+    QString values =
+        QStringLiteral(
             "    :transaction_number, "
             "    :transaction_type, "
             "    :status, "
@@ -570,8 +656,21 @@ qint64 TransactionRepository::createInitiated(
             "    :description, "
             "    :reference_number, "
             "    :idempotency_key, "
-            "    :request_fingerprint"
-            ") RETURNING id"));
+            "    :request_fingerprint");
+
+    if (withActor)
+    {
+        columns += QStringLiteral(
+            ", actor_identity_namespace, actor_kind, actor_id");
+        values += QStringLiteral(
+            ", :actor_identity_namespace, :actor_kind, :actor_id");
+    }
+
+    columns += QStringLiteral(") VALUES (") + values +
+               QStringLiteral(") RETURNING id");
+
+    QSqlQuery query(db);
+    query.prepare(columns);
 
     query.bindValue(
         QStringLiteral(":transaction_number"),
@@ -624,6 +723,19 @@ qint64 TransactionRepository::createInitiated(
         query.bindValue(
             QStringLiteral(":request_fingerprint"),
             transaction.getRequestFingerprint());
+
+    if (withActor)
+    {
+        query.bindValue(
+            QStringLiteral(":actor_identity_namespace"),
+            actor->actor().identityNamespace);
+        query.bindValue(
+            QStringLiteral(":actor_kind"),
+            principalKindToString(actor->actor().kind));
+        query.bindValue(
+            QStringLiteral(":actor_id"),
+            actor->actor().id);
+    }
 
     if (!query.exec() || !query.next())
     {

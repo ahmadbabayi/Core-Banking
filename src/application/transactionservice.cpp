@@ -71,6 +71,7 @@ ExistingTransactionResult TransactionService::lockAndLookup(
     result.transactionNumber = transaction.getTransactionNumber();
     result.resultCode = transaction.getResultCode();
     result.resultMessage = transaction.getResultMessage();
+    result.actor = lookup.actor;
 
     if (transaction.getType() != expectedType ||
         transaction.getRequestFingerprint() != expectedFingerprint)
@@ -112,7 +113,8 @@ qint64 TransactionService::createProcessing(
     const QString& description,
     const QString& idempotencyKey,
     const QString& requestFingerprint,
-    QString* error)
+    QString* error,
+    const std::optional<AccessControl::ActorContext>& actor)
 {
     if (!Transaction::isAllowedTransition(
             Transaction::Status::INITIATED,
@@ -145,7 +147,10 @@ qint64 TransactionService::createProcessing(
 
     OperationError repositoryError;
     const qint64 transactionId =
-        m_repository.createInitiated(transaction, &repositoryError);
+        actor.has_value()
+            ? m_repository.createInitiatedWithActor(
+                  transaction, *actor, &repositoryError)
+            : m_repository.createInitiated(transaction, &repositoryError);
 
     if (transactionId <= 0)
     {

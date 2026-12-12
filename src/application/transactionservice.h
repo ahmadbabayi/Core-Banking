@@ -2,10 +2,12 @@
 #define TRANSACTIONSERVICE_H
 
 #include "../domain/transaction.h"
+#include "contracts/actorcontext.h"
 #include "contracts/itransactionrepository.h"
 
 #include <QString>
 #include <QtGlobal>
+#include <optional>
 
 struct ExistingTransactionResult
 {
@@ -24,6 +26,9 @@ struct ExistingTransactionResult
     QString transactionNumber;
     QString resultCode;
     QString resultMessage;
+    // Stored actor attribution of the existing row, when the lookup reads the
+    // actor columns. std::nullopt means the row has no actor (legacy).
+    std::optional<AccessControl::PrincipalRef> actor;
     QString errorCode;
     QString errorMessage;
 };
@@ -46,7 +51,8 @@ public:
         const QString& description,
         const QString& idempotencyKey,
         const QString& requestFingerprint,
-        QString* error);
+        QString* error,
+        const std::optional<AccessControl::ActorContext>& actor = std::nullopt);
 
     bool complete(
         qint64 transactionId,

@@ -1,4 +1,5 @@
 #include "../src/application/contracts/iaccountstaterepository.h"
+#include "../src/application/contracts/iauditeventrepository.h"
 #include "../src/application/contracts/ibalancerepository.h"
 #include "../src/application/contracts/iholdrepository.h"
 #include "../src/application/contracts/ijournalrepository.h"
@@ -864,6 +865,15 @@ public:
     CallLog& log;
 };
 
+class FakeAuditEventRepository : public AccessControl::IAuditEventRepository
+{
+public:
+    OperationError append(const AccessControl::AuditEvent&) override
+    {
+        return OperationError{};
+    }
+};
+
 class FakeUnitOfWork : public ITransactionUnitOfWork
 {
 public:
@@ -873,13 +883,15 @@ public:
         FakeBalanceRepository& balances,
         FakeJournalRepository& journals,
         FakeAccountStateRepository& accounts,
-        FakeHoldRepository& holds)
+        FakeHoldRepository& holds,
+        FakeAuditEventRepository& audits)
         : log(log),
           transactionRepository(transactions),
           balanceRepository(balances),
           journalRepository(journals),
           accountStateRepository(accounts),
-          holdRepository(holds)
+          holdRepository(holds),
+          auditEventRepository(audits)
     {
     }
 
@@ -926,12 +938,18 @@ public:
         return holdRepository;
     }
 
+    AccessControl::IAuditEventRepository& audits() override
+    {
+        return auditEventRepository;
+    }
+
     CallLog& log;
     FakeTransactionRepository& transactionRepository;
     FakeBalanceRepository& balanceRepository;
     FakeJournalRepository& journalRepository;
     FakeAccountStateRepository& accountStateRepository;
     FakeHoldRepository& holdRepository;
+    FakeAuditEventRepository& auditEventRepository;
 };
 
 class FakeUnitOfWorkFactory : public ITransactionUnitOfWorkFactory
@@ -942,7 +960,8 @@ public:
           balances(log),
           journals(log),
           accounts(log),
-          holds(log)
+          holds(log),
+          audits()
     {
     }
 
@@ -954,7 +973,7 @@ public:
     std::unique_ptr<ITransactionUnitOfWork> create() override
     {
         return std::make_unique<FakeUnitOfWork>(
-            log, transactions, balances, journals, accounts, holds);
+            log, transactions, balances, journals, accounts, holds, audits);
     }
 
     bool connectionAvailable = true;
@@ -964,6 +983,7 @@ public:
     FakeJournalRepository journals;
     FakeAccountStateRepository accounts;
     FakeHoldRepository holds;
+    FakeAuditEventRepository audits;
 };
 
 void checkOrder(

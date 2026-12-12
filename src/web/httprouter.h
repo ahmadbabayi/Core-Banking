@@ -24,6 +24,10 @@
 #include "ledgerinquirycontroller.h"
 #include "trialbalancecontroller.h"
 
+#include "../application/contracts/actorcontext.h"
+
+#include <optional>
+
 class HttpRouter
 {
 public:
@@ -56,7 +60,8 @@ public:
         const QByteArray& method,
         const QByteArray& path,
         const QByteArray& query,
-        const QByteArray& body);
+        const QByteArray& body,
+        const std::optional<AccessControl::ActorContext>& actor);
 
 private:
     CustomerController& customerController;

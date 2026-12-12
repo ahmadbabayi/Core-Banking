@@ -3828,6 +3828,200 @@ SELECT count(*) FROM public.journal WHERE transaction_id = :transaction_id;
 - هیچ API یا دیتابیس فراخوانی نشد، شناسهٔ کسب‌وکاری تولید نشد و Schema/نقش/مجوز تغییر نکرد.
 - فایل تست در `tests/` قرار دارد که در `.gitignore` است؛ در `git status --short` عادی دیده نمی‌شود و staging نشد.
 
+### 18.58 حذف لاگ دادهٔ خام HTTP در مرز سرور — 2026-12-08 (آزمون اجرا نشده)
+
+#### دامنه و مبنا
+
+- مبنای کار `ca0e54a` بود؛ `git status --short` پیش از شروع خالی و `HEAD` برابر همان Commit بود.
+- هدف: جلوگیری از ثبت دادهٔ خام HTTP (هدر کامل، request line، target/path/query و بدنهٔ درخواست/پاسخ) در لاگ، بدون تغییر رفتار API.
+- خارج از دامنه و انجام‌نشده: تغییر parser، ساخت پاسخ HTTP، مسیرها یا wiring؛ parse کردن `Authorization`؛ اتصال اعتبارسنج یا آداپتور `test`؛ فعال‌سازی `PATCH Province`؛ تغییر Schema، نقش/مجوز، حسابرسی یا عملیات مالی؛ هر SQL، migration، اتصال DB، درخواست API، build، اجرای آزمون، `git add`/commit/push.
+
+#### فایل‌های تغییرکرده
+
+- `src/web/httpserver.cpp` — حذف لاگ هدر کامل، request line، `target`، `path`، `query`، بدنهٔ درخواست، بدنهٔ پاسخ، و همچنین `method` و `httpVersion` استخراج‌شده از request line؛ متغیر بی‌استفادهٔ `httpVersion` حذف شد و `method` فقط برای routing استخراج می‌شود.
+- `src/web/httprouter.cpp` — حذف بلوک لاگ `method/path/query` و include بی‌استفادهٔ `<QDebug>`.
+- فایل جدید `tools/http_log_regression_test.sh` — آزمون رگرسیون ایزوله (اجرا نشده).
+- `docs/PROJECT_CONTEXT.md` و `docs/PROJECT_HISTORY.md`.
+
+#### رفتار جدید لاگ
+
+- در `httpserver.cpp` فقط فرادادهٔ غیرحساس باقی مانده است: وضعیت پاسخ، تعداد بایت پاسخ نوشته‌شده، تعداد بایت دریافتی، اندازهٔ بدنهٔ انتظاری/دریافتی، خطای socket descriptor و اتصال peer.
+- `method` و `httpVersion` که مستقیماً از request line کلاینت می‌آمدند دیگر لاگ نمی‌شوند؛ `httpVersion` اصلاً استخراج نمی‌شود و `method` صرفاً برای routing باقی مانده است.
+- در `httprouter.cpp` هیچ لاگی از method/path/query باقی نمانده است.
+- پالایش موردی هدر `Authorization` انجام نشد؛ کل دادهٔ خام در این دو مرز حذف شد تا دادهٔ حساس در مسیر، query یا بدنه هم پوشش داده شود.
+- این مرحله «پاک‌سازی همهٔ لاگ‌های پروژه» نیست؛ لاگ‌های Controllerها (مثلاً `customercontroller.cpp`) خارج از دامنه‌اند.
+- parser، ساخت پاسخ، مسیرها، wiring، `main.cpp` و `CMakeLists.txt` تغییر نکردند؛ رفتار API از نظر ورودی/خروجی ثابت است.
+
+#### طرح آزمون رگرسیون ایزوله (اجرا نشده)
+
+- `.gitignore` بررسی شد: `tests/` ignored است و فایل جدید آن در clone بعدی گم می‌شود؛ بنابراین اسکریپت در `tools/` قرار گرفت که ignored نیست.
+- اسکریپت `tools/http_log_regression_test.sh` سرور یا دیتابیس را شروع نمی‌کند و فقط `--base-url` و `--log-file` موجود را می‌گیرد. دایرکتوری موقت را زیر `${TMPDIR:-/tmp}` می‌سازد (بدون اتکا به `/tmp/opencode`) و با trap در exit پاک می‌کند.
+- **پیش‌شرط لاگ اختصاصی:** `--log-file` باید لاگ همان نمونهٔ سرور ایزولهٔ تحت آزمون و بدون ترافیک هم‌زمان باشد. شمارش رویدادها می‌تواند لاگ خالی/کهنه/جایگزین‌شده/نامرتبط یا ترافیک اضافی را آشکار کند، اما ثابت نمی‌کند رویدادها از کدام سرور آمده‌اند و استفاده از لاگ مشترک را ایمن نمی‌کند؛ این مسئولیت فراخوان است.
+- سه درخواست به مسیر ناشناختهٔ `POST /api/v1/__log_probe__` (بدون نوشتن DB): نشانگر ساختگی در هدر `X-Probe-Marker`، در query `?probe=...` و در بدنهٔ JSON.
+- **اعتبارسنجی پاسخ کنترل:** وضعیت باید `404` باشد و بدنه باید ساختار واقعی `ApiResponse` خطا را داشته باشد: `"success":false` و `"code":"ROUTE_NOT_FOUND"`. سپس وضعیت و بدنهٔ هر سه پاسخ نشانگردار با همین کنترل مقایسه می‌شود.
+- **گارد pass کاذب:** اسکریپت device/inode و اندازهٔ فایل لاگ را پیش از اجرا ثبت می‌کند و جایگزینی فایل یا کوچک‌شدن آن را رد می‌کند. در بخش افزوده‌شده دقیقاً چهار رویداد `HTTP response status:` و دقیقاً چهار رویداد `"404 Not Found"` لازم است (یکی به‌ازای هر درخواست)؛ رویداد اضافی به‌عنوان ترافیک هم‌زمان/نامرتبط رد می‌شود. همهٔ بررسی‌های محتوا فقط روی بخش افزوده‌شده در همین اجرا اعمال می‌شوند.
+- **پوشش request line محدود و جداگانه:** نبود نشانگرهای هدر/query/بدنه به‌تنهایی ثابت نمی‌کند که `method` و version خام لاگ نمی‌شوند. اسکریپت جداگانه request line شناخته‌شدهٔ probe (`POST /api/v1/__log_probe__ ... HTTP/x`) را حتی با پیشوند/کوتیشن لاگر جست‌وجو می‌کند و نتیجه را در خط `probe request-line coverage` گزارش می‌دهد؛ نبود برچسب‌های حذف‌شده (`HTTP method:`، `HTTP version:`، `HTTP request line:`، `HTTP target:`، `HTTP path:`، `HTTP query:`، `HTTP request body:`، `HTTP response body:`، `HTTP header:`) جداگانه در خط `removed-label coverage` گزارش می‌شود. پاس‌شدن این بررسی‌ها همهٔ راه‌های ممکن ثبت method/version را رد نمی‌کند.
+- بررسی‌های دیگر: نبود هر سه نشانگر ساختگی در بخش افزوده‌شده.
+- **وضعیت: آزمون و Build اجرا نشده‌اند؛** فقط صحت نحوی اسکریپت با `bash -n` بررسی شد. اجرا نیازمند تأیید جداگانه است.
+
+#### وضعیت تأیید و محدودیت‌ها
+
+- تغییر کد پیاده‌سازی شد؛ Build و آزمون اجرا نشدند و پاس‌شدن رفتار تأیید نشده است.
+- هیچ API یا دیتابیس فراخوانی نشد، شناسهٔ کسب‌وکاری تولید نشد و Schema/نقش/مجوز تغییر نکرد.
+- `PATCH Province` همچنان غیرفعال است و آداپتور `test` همچنان متصل‌نشده است.
+
+### 18.59 لوله‌کشی داخلی `ActorContext` در مسیر واریز — 2026-12-08 (آزمون اجرا نشده)
+
+#### دامنه و مبنا
+
+- مبنای کار `ca0e54a` بود؛ `git status --short` پیش از شروع فقط شامل تغییرات مرحلهٔ لاگ HTTP و مستندات آن بود و تغییر غیرمنتظره‌ای وجود نداشت.
+- هدف: عبور صریح یک `std::optional<AccessControl::ActorContext>` در زنجیرهٔ واریز، بدون resolve هویت، بدون مجوز و بدون حسابرسی.
+- خارج از دامنه و انجام‌نشده: parse کردن `Authorization`؛ پذیرش actor ID از body/query/header؛ تزریق یا فراخوانی resolver؛ تغییر `main.cpp`؛ اتصال آداپتور `test`، Bearer یا Gateway؛ نوشتن actor/audit در دیتابیس؛ تغییر پاسخ‌ها، نوشتن‌های مالی، مرزهای تراکنش یا replay؛ فعال‌سازی `PATCH Province`؛ Build، اجرای آزمون، سرور، HTTP، DB، SQL/migration، staging/commit/push.
+
+#### فایل‌های تغییرکرده
+
+- `src/web/httpserver.cpp` — فراخوانی `router.route(..., std::nullopt)` با comment صریح plumbing؛ include `<optional>`.
+- `src/web/httprouter.h` / `src/web/httprouter.cpp` — پارامتر اختیاری actor در `route`؛ پاس دادن آن فقط به `depositController->deposit(body, actor)`.
+- `src/web/depositcontroller.h` / `src/web/depositcontroller.cpp` — پارامتر اختیاری actor در `deposit` و پاس دادن آن به سرویس.
+- `src/application/depositservice.h` / `src/application/depositservice.cpp` — پارامتر اختیاری actor؛ فقط `(void)actor` بدون ذخیره در state یا تغییر رفتار.
+- `docs/PROJECT_CONTEXT.md` و `docs/PROJECT_HISTORY.md`.
+- فایل‌های تست ignored (خارج از `git status` عادی): `tests/deposit_orchestration_test.cpp` و `tests/statement_http_500_test.cpp` فقط برای سازگاری امضا با `std::nullopt` به‌روزرسانی شدند؛ اجرا نشدند.
+
+#### رفتار
+
+- `HttpServer` هیچ هویت را resolve نمی‌کند و همیشه `std::nullopt` می‌فرستد.
+- Router آرگومان را فقط به شاخهٔ deposit منتقل می‌کند؛ سایر مسیرها دست‌نخورده‌اند.
+- `DepositService` context را نمی‌خواند و رفتارش با context حاضر یا غایب یکسان است.
+- **وجود context مجوز نیست و نبود آن قاعده‌ای برای مسیرهای محافظت‌شدهٔ آینده نیست.**
+- هیچ ستون actor یا رویداد audit نوشته نمی‌شود.
+
+#### آزمون پیشنهادی (اضافه/اجرا نشده)
+
+- یک harness fake بدون دیتابیس زنده که دو مورد را بررسی کند: (۱) عبور `std::nullopt` از Router/Controller به سرویس و حفظ پاسخ/مسیر مالی موجود؛ (۲) عبور یک `ActorContext` ساختگی تا سرویس بدون تغییر پاسخ یا نوشتن DB. تأیید شود که سرویس context را ذخیره نمی‌کند و رفتار با/بدون context یکسان است.
+- **وضعیت: آزمون اضافه و اجرا نشده؛ Build نیز اجرا نشده است.**
+
+#### محدودیت‌ها
+
+- هویت واقعی، مجوز، ثبت actor در تراکنش و رویداد حسابرسی همچنان پیاده‌سازی نشده‌اند.
+- `PATCH Province` غیرفعال است و آداپتور `test` متصل نشده است.
+
+### 18.60 ثبت اتمیک عامل و رویداد حسابرسی واریز — 2026-12-08 (fake-verified)
+
+#### دامنه و مبنا
+
+- مبنا: `ca0e54a4b91e15932df61cd32bbf6d4401e7bdd9` با تغییرات قبلی لاگ HTTP و plumbing؛ `git diff --check` پیش و پس از کار خروجی ۰ داشت.
+- هدف: ثبت اتمیک سه ستون عامل در INSERT تراکنش و یک رویداد `SUCCEEDED` حسابرسی در همان UnitOfWork، فقط برای مسیر دارای `ActorContext` و پس از تصمیم صریح `Allowed`.
+- خارج از دامنه: resolve هویت، Bearer، Gateway، آداپتور `test`، تغییر `main.cpp`، فعال‌سازی `PATCH Province`، اجرای Migration/SQL، اتصال دیتابیس، سرور یا HTTP.
+
+#### فایل‌های تغییرکرده
+
+- `src/application/contracts/itransactionrepository.h` — فیلد `actor` در `TransactionLookupResult`؛ متد `createInitiatedWithActor` با پیاده‌سازی پیش‌فرض fail-closed.
+- `src/application/contracts/itransactionunitofwork.h` — `audits()` روی همان UnitOfWork.
+- `src/application/transactionservice.h/.cpp` — عامل در `ExistingTransactionResult`؛ پارامتر اختیاری actor در `createProcessing` و انتخاب `createInitiatedWithActor` در صورت وجود actor.
+- `src/application/depositservice.h/.cpp` — `IAuthorizationDecider*` اختیاری؛ مجوز پیش از idempotency؛ درج audit پس از `complete()` و پیش از `commit`؛ قاعدهٔ replay هم‌عامل.
+- `src/infrastructure/repository/transactionrepository.h/.cpp` — INSERT مشترک با/بدون ستون‌های عامل؛ خواندن ستون‌های عامل در `findByIdempotencyKeyForUpdate`.
+- `src/infrastructure/repository/auditeventrepository.h/.cpp` (جدید) — درج `audit_event` روی connection مشترک.
+- `src/infrastructure/unitofwork.h/.cpp` — ساخت و ارائهٔ `AuditEventRepository`.
+- `CMakeLists.txt` — افزودن فایل‌های جدید و گزینهٔ opt-in `COREBANKING_OFFLINE_TESTS` (پیش‌فرض OFF) با targetهای `deposit_orchestration_test` و `statement_http_500_test`؛ target پیش‌فرض `CoreBanking` بدون تغییر.
+- `tests/deposit_orchestration_test.cpp` — fake audit/authorization و ۷ بررسی جدید؛ `tests/withdrawal_orchestration_test.cpp` و `tests/reversal_withdrawal_orchestration_test.cpp` — به‌روزرسانی fake برای `audits()`.
+- `docs/PROJECT_CONTEXT.md` و `docs/PROJECT_HISTORY.md`.
+
+#### رفتار
+
+- مسیر دارای actor: `Allowed` الزامی است؛ نبود decider → `AUTHORIZATION_UNAVAILABLE`، تصمیم غیر-`Allowed` → `AUTHORIZATION_DENIED`؛ هیچ‌کدام UnitOfWork نمی‌سازند و به مسیر legacy fallback نمی‌کنند.
+- واریز جدید: سه ستون عامل در همان INSERT تراکنش؛ پس از `complete()` و پیش از `commit`، یک رویداد `SUCCEEDED` با `action=DEPOSIT`، `resource_type=TRANSACTION`، `resource_id=transactionId` و `changes` شامل `accountId`/`transactionId`/`journalId` درج می‌شود. شکست درج → rollback و `AUDIT_APPEND_FAILED` بدون commit.
+- Replay هم‌عاملِ Completed: نتیجهٔ ذخیره‌شده بدون نوشتن مالی/actor و بدون رویداد دوم. عامل متفاوت یا غایب در ردیف ذخیره‌شده: مقایسهٔ کامل `PrincipalRef` → rollback + `IDEMPOTENCY_ACTOR_MISMATCH` (Rejected).
+- مسیر `std::nullopt` بدون تغییر: بدون مجوز، بدون مقایسهٔ عامل، بدون audit، و همان پاسخ/نوشتن‌های قبلی.
+- `HttpServer` همچنان `std::nullopt` می‌فرستد؛ `main.cpp` تغییر نکرد و `PATCH Province` غیرفعال است.
+
+#### دستورها و نتایج
+
+```bash
+git diff --check
+# exit 0
+
+cmake --build /home/it4850/Projects/build-CoreBanking-Desktop-Debug -j2
+# [100%] Built target CoreBanking — exit 0
+
+cmake -S /home/it4850/Projects/CoreBanking -B /tmp/opencode/cb-offline-build2 \
+  -DCOREBANKING_OFFLINE_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+# Configure/Generate done — exit 0
+
+cmake --build /tmp/opencode/cb-offline-build2 -j2
+# Built target CoreBanking, CoreBankingOfflineLib, deposit_orchestration_test,
+# statement_http_500_test — exit 0
+
+ctest --test-dir /tmp/opencode/cb-offline-build2 --output-on-failure
+# 100% tests passed, 0 tests failed out of 2 — exit 0
+```
+
+- آزمون‌های fake اضافی withdrawal/reversal نیز با g++ و Qt5Core کامپایل و اجرا شدند: `All withdrawal orchestration tests passed` و `All reversal withdrawal orchestration tests passed`.
+
+#### تأییدنشده / محدودیت‌ها
+
+- این نتایج فقط fake هستند و اتمیک‌بودن واقعی PostgreSQL، رفتار QPSQL برای `CAST(:changes AS jsonb)`/`timestamptz` و rollback واقعی audit را اثبات نمی‌کنند.
+- مجوز مؤثر `INSERT` نقش غیرمالک نویسندهٔ `audit_event` هنوز تأیید نشده؛ فعال‌سازی تولید مسدود است.
+- هیچ اتصال دیتابیس، SQL، Migration، سرور یا HTTP اجرا نشد.
+
+### 18.61 حالت هویت آزمایشی opt-in در مرز HTTP واریز + قاعدهٔ مجوز واریز — 2026-12-08 (fake-verified)
+
+#### دامنه و مبنا
+
+- مبنا: `ca0e54a4b91e15932df61cd32bbf6d4401e7bdd9` با تغییرات قبلی (لاگ HTTP، plumbing، ثبت اتمیک عامل/audit)؛ `git diff --check` خروجی ۰ داشت.
+- هدف: اتصال `TestActorContextResolver` به‌صورت opt-in (پیش‌فرض OFF) فقط روی `POST /api/v1/deposits`، رد هویت غیرقابل‌اعتماد پیش از هر UnitOfWork، و اعمال قاعدهٔ مالکیت/دامنه از طریق `IAuthorizationDecider`.
+- خارج از دامنه: Gateway، گواهی، assertion امضاشده، Bearer auth، تغییر Schema، seed principal، تغییر نقش‌ها، فعال‌سازی روی سیستم در حال اجرا، سرور/HTTP واقعی/دیتابیس/SQL/Migration.
+
+#### فایل‌های تغییرکرده
+
+- `src/application/contracts/iaccountownershipfacts.h` (جدید) — پورت `IAccountOwnershipFacts` با `Owns`/`DoesNotOwn`/`Unavailable`.
+- `src/application/contracts/ioperatorscopefacts.h` (جدید) — پورت `IOperatorScopeFacts` با `InScope`/`OutOfScope`/`Unavailable`.
+- `src/application/depositauthorizationdecider.h/.cpp` (جدید) — قاعدهٔ واریز: مالکیت مشتری یا دامنهٔ اپراتور؛ بدون allow-all و بدون استثنای `test`؛ غیر-Deposit → `Unavailable`.
+- `src/web/depositidentitygate.h/.cpp` (جدید) — `resolveDepositIdentity`: resolver تهی = OFF؛ در غیر این صورت هویت حل‌نشده با `401 IDENTITY_REQUIRED` رد می‌شود.
+- `src/web/httpserver.h/.cpp` — سازندهٔ `IActorContextResolver*` اختیاری؛ فقط برای `POST /api/v1/deposits` facts از peer سوکت و «حضور» `Authorization` می‌سازد (مقدار خوانده/ثبت نمی‌شود).
+- `src/application/depositservice.cpp` — نگاشت `Unavailable` به `AUTHORIZATION_UNAVAILABLE` جدا از `Denied`.
+- `src/main.cpp` — حالت OFF (بدون resolver) و بدون decider (fail-closed)؛ فقط توضیح opt-in.
+- `CMakeLists.txt` — افزودن فایل‌های جدید و target `test_actor_context_resolver_test`.
+- `tests/deposit_orchestration_test.cpp` — fakeهای ownership/scope و بررسی‌های gate/decider.
+- `docs/PROJECT_CONTEXT.md` و `docs/PROJECT_HISTORY.md`.
+
+#### رفتار
+
+- حالت OFF: resolver تهی، `std::nullopt`، مسیر legacy بدون تغییر؛ واریزهای legacy فعلاً ملزم به داشتن actor نیستند.
+- حالت ON: فقط peer واقعی loopback + نبود کامل `Authorization` (حتی خالی رد می‌شود) → عامل ثابت `corebanking-development / PERSON / test` با correlation id سمت‌سرور. هویت حل‌نشده پیش از Router/UnitOfWork رد می‌شود؛ fallback به legacy ندارد.
+- مجوز: مشتری مالک حساب یا اپراتور در دامنه مجاز است؛ در غیر این صورت و در صورت `Unavailable` بودن یک منبع، fail-closed. هیچ نقش/شناسه‌ای از درخواست خوانده نمی‌شود.
+- `PATCH Province` همچنان غیرفعال است؛ سایر مسیرها تغییر نکرده‌اند.
+
+#### دستورها و نتایج
+
+```bash
+git diff --check
+# exit 0
+
+cmake --build /home/it4850/Projects/build-CoreBanking-Desktop-Debug -j2
+# [100%] Built target CoreBanking — exit 0
+
+cmake -S /home/it4850/Projects/CoreBanking -B /tmp/opencode/cb-offline-build2 \
+  -DCOREBANKING_OFFLINE_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+# Configure/Generate done — exit 0
+
+cmake --build /tmp/opencode/cb-offline-build2 -j2
+# Built target CoreBanking, CoreBankingOfflineLib, deposit_orchestration_test,
+# statement_http_500_test, test_actor_context_resolver_test — exit 0
+
+ctest --test-dir /tmp/opencode/cb-offline-build2 --output-on-failure
+# 100% tests passed, 0 tests failed out of 3 — exit 0
+```
+
+- fakeهای withdrawal/reversal نیز با g++ و Qt5Core کامپایل و اجرا شدند: `All withdrawal orchestration tests passed` و `All reversal withdrawal orchestration tests passed`.
+
+#### تأییدنشده / محدودیت‌ها
+
+- این نتایج فقط fake/offline هستند؛ هیچ درخواست HTTP واقعی، اتصال دیتابیس، SQL یا Migration اجرا نشد.
+- حالت هویت آزمایشی روی هیچ سیستم در حال اجرا فعال نشده است.
+- ترافیک پشت proxy محلی می‌تواند loopback دیده شود؛ این حالت فقط برای توسعهٔ محلی مستقیم است.
+- اتمیک‌بودن واقعی PostgreSQL و مجوز مؤثر `INSERT` نویسندهٔ `audit_event` هنوز تأیید نشده؛ فعال‌سازی تولید مسدود است.
+- هیچ منبع معتبر ownership/scope یا decider واقعی وجود ندارد؛ wiring واقعی fail-closed است.
+
 ## 19. قاعده پایانی تاریخچه
 
 History شاهد اتفاقات گذشته است. برای هر نتیجه، محیط و محدوده آزمون مشخص شود. اگر کاربر وضعیت جدیدی از تست تأیید کرد، وضعیت خلاصه باید به‌روز شود، ولی نباید جزئیات نامشخص مانند نام دیتابیس، پاسخ HTTP یا خروجی SQL حدس زده شود.

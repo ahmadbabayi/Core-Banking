@@ -2,7 +2,6 @@
 
 #include "apiresponse.h"
 
-#include <QDebug>
 #include <QJsonObject>
 #include <QUrlQuery>
 
@@ -93,13 +92,9 @@ HttpResponse HttpRouter::route(
     const QByteArray& method,
     const QByteArray& path,
     const QByteArray& query,
-    const QByteArray& body)
+    const QByteArray& body,
+    const std::optional<AccessControl::ActorContext>& actor)
 {
-    qDebug() << "HttpRouter::route:"
-             << "method =" << method
-             << "path =" << path
-             << "query =" << query;
-
     const auto badRequest = [](const QString& code,
                                const QString& message) -> HttpResponse {
         return {
@@ -157,7 +152,7 @@ HttpResponse HttpRouter::route(
             };
         }
 
-        return depositController->deposit(body);
+        return depositController->deposit(body, actor);
     }
 
     // Withdrawals

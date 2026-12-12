@@ -3,6 +3,7 @@
 
 #include "../../domain/transaction.h"
 #include "../../domain/transactionentry.h"
+#include "actorcontext.h"
 #include "operationerror.h"
 
 #include <QDateTime>
@@ -22,6 +23,9 @@ struct TransactionLookupResult
 
     Status status = Status::Failed;
     std::optional<Transaction> transaction;
+    // Populated only by lookups that read the actor columns. std::nullopt means
+    // the stored row has no actor attribution (legacy or non-actor path).
+    std::optional<AccessControl::PrincipalRef> actor;
     OperationError error;
 };
 
@@ -110,6 +114,25 @@ public:
         const Transaction& transaction,
         OperationError* error
     ) = 0;
+
+    // Actor-bearing variant of createInitiated. The actor columns are written
+    // in the same INSERT as the transaction row. Repositories that do not
+    // support attribution fail closed instead of silently dropping the actor.
+    virtual qint64 createInitiatedWithActor(
+        const Transaction& transaction,
+        const AccessControl::ActorContext& actor,
+        OperationError* error)
+    {
+        (void)transaction;
+        (void)actor;
+        if (error != nullptr)
+        {
+            error->code = PersistenceErrorCode::InvalidState;
+            error->message =
+                QStringLiteral("Actor attribution is not supported by this repository");
+        }
+        return 0;
+    }
 
     virtual bool appendDestinationEntry(
         qint64 transactionId,

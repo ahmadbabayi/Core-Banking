@@ -1,6 +1,8 @@
 #include "depositservice.h"
 
 #include "contracts/iaccountstaterepository.h"
+#include "contracts/iauditeventrepository.h"
+#include "contracts/iauthorizationdecider.h"
 #include "contracts/ibalancerepository.h"
 #include "contracts/iholdrepository.h"
 #include "contracts/ijournalrepository.h"
@@ -98,21 +100,61 @@ QString fingerprintFor(qint64 accountId,
         QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex());
 }
 
+bool samePrincipal(const AccessControl::PrincipalRef& a,
+                   const AccessControl::PrincipalRef& b)
+{
+    return a.identityNamespace == b.identityNamespace &&
+           a.kind == b.kind &&
+           a.id == b.id;
+}
+
 } // namespace
 
 DepositService::DepositService(
     ITransactionUnitOfWorkFactory& unitOfWorkFactory,
-    const QString& settlementLedgerAccountCode)
+    const QString& settlementLedgerAccountCode,
+    AccessControl::IAuthorizationDecider* authorizationDecider)
     : m_unitOfWorkFactory(unitOfWorkFactory),
-      m_settlementLedgerAccountCode(settlementLedgerAccountCode.trimmed())
+      m_settlementLedgerAccountCode(settlementLedgerAccountCode.trimmed()),
+      m_authorizationDecider(authorizationDecider)
 {
 }
 
 DepositResult DepositService::deposit(qint64 accountId,
                                       const QString& amountInput,
                                       const QString& descriptionInput,
-                                      const QString& idempotencyKeyInput)
+                                      const QString& idempotencyKeyInput,
+                                      const std::optional<AccessControl::ActorContext>& actor)
 {
+    const bool attributed = actor.has_value();
+
+    // A populated ActorContext is not authorization. The actor-bearing path
+    // requires an explicit Allowed decision before any idempotency lookup or
+    // financial work. A missing dependency or any non-Allowed decision fails
+    // closed and never falls back to the legacy path. The legacy path (no
+    // context) is unchanged and is not an authorization rule.
+    if (attributed)
+    {
+        if (m_authorizationDecider == nullptr)
+            return failed(
+                QStringLiteral("AUTHORIZATION_UNAVAILABLE"),
+                QStringLiteral("Authorization decision is unavailable"));
+
+        const AccessControl::AuthorizationDecision decision =
+            m_authorizationDecider->authorize(
+                *actor, AccessControl::Deposit{accountId});
+
+        if (decision == AccessControl::AuthorizationDecision::Unavailable)
+            return failed(
+                QStringLiteral("AUTHORIZATION_UNAVAILABLE"),
+                QStringLiteral("Authorization decision is unavailable"));
+
+        if (decision != AccessControl::AuthorizationDecision::Allowed)
+            return failed(
+                QStringLiteral("AUTHORIZATION_DENIED"),
+                QStringLiteral("Operation is not authorized"));
+    }
+
     if (!m_unitOfWorkFactory.isConnectionAvailable())
         return failed(QStringLiteral("DATABASE_UNAVAILABLE"),
                       QStringLiteral("Database connection is not open"));
@@ -219,6 +261,26 @@ DepositResult DepositService::deposit(qint64 accountId,
     }
 
     if (existing.status == ExistingTransactionResult::Status::Completed) {
+        // Conservative replay rule: an actor-bearing replay must resolve to the
+        // same stored PrincipalRef (fully compared, not a bare id). A different
+        // or absent stored actor is rejected rather than returning a result
+        // attributed to someone else. The legacy nullopt path is unchanged.
+        if (attributed &&
+            !(existing.actor.has_value() &&
+              samePrincipal(*existing.actor, actor->actor())))
+        {
+            if (!rollbackForError(QStringLiteral("IDEMPOTENCY_ACTOR_MISMATCH")))
+                return failed(
+                    QStringLiteral("DATABASE_ROLLBACK_FAILED"),
+                    QStringLiteral("Database transaction could not be safely rolled back"),
+                    existing.transactionId, existing.transactionNumber);
+
+            return rejected(
+                QStringLiteral("IDEMPOTENCY_ACTOR_MISMATCH"),
+                QStringLiteral("Stored deposit does not belong to this actor"),
+                existing.transactionId, existing.transactionNumber);
+        }
+
         OperationError commitError;
 
         if (unitOfWork->commit(&commitError) != CommitOutcome::Committed)
@@ -236,6 +298,22 @@ DepositResult DepositService::deposit(qint64 accountId,
     }
 
     if (existing.status == ExistingTransactionResult::Status::Rejected) {
+        if (attributed &&
+            !(existing.actor.has_value() &&
+              samePrincipal(*existing.actor, actor->actor())))
+        {
+            if (!rollbackForError(QStringLiteral("IDEMPOTENCY_ACTOR_MISMATCH")))
+                return failed(
+                    QStringLiteral("DATABASE_ROLLBACK_FAILED"),
+                    QStringLiteral("Database transaction could not be safely rolled back"),
+                    existing.transactionId, existing.transactionNumber);
+
+            return rejected(
+                QStringLiteral("IDEMPOTENCY_ACTOR_MISMATCH"),
+                QStringLiteral("Stored deposit does not belong to this actor"),
+                existing.transactionId, existing.transactionNumber);
+        }
+
         OperationError commitError;
 
         if (unitOfWork->commit(&commitError) != CommitOutcome::Committed)
@@ -301,7 +379,8 @@ DepositResult DepositService::deposit(qint64 accountId,
         description,
         idempotencyKey,
         fingerprint,
-        &transactionError);
+        &transactionError,
+        actor);
 
     if (transactionId <= 0)
         return rollbackFailure(
@@ -628,6 +707,33 @@ DepositResult DepositService::deposit(qint64 accountId,
         return rollbackFailure(
             QStringLiteral("TRANSACTION_COMPLETE_FAILED"),
             completionError, transactionId, transactionNumber);
+
+    // Append the success audit event on the same UnitOfWork connection after
+    // financial completion and before commit. A failed append takes the normal
+    // rollback path; success is never reported and the transaction is never
+    // committed after an append failure.
+    if (attributed)
+    {
+        const AccessControl::AuditEvent event{
+            QUuid::createUuid(),
+            QDateTime::currentDateTimeUtc(),
+            *actor,
+            AccessControl::FinancialChange{
+                AccessControl::Deposit{accountId},
+                transactionId,
+                journalId}};
+
+        const OperationError auditError =
+            unitOfWork->audits().append(event);
+
+        if (!auditError.isOk())
+            return rollbackFailure(
+                QStringLiteral("AUDIT_APPEND_FAILED"),
+                safeError(
+                    auditError,
+                    QStringLiteral("Audit event could not be appended")),
+                transactionId, transactionNumber);
+    }
 
     OperationError commitError;
     if (unitOfWork->commit(&commitError) != CommitOutcome::Committed)

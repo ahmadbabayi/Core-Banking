@@ -10,9 +10,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt5 REQUIRED COMPONENTS Core Sql Network)
 
-add_executable(CoreBanking
-    src/main.cpp
-
+set(COREBANKING_SOURCES
     src/application/accountservice.h
     src/application/accountservice.cpp
     src/application/accountnumbergenerator.h
@@ -45,6 +43,8 @@ add_executable(CoreBanking
     src/application/accountopeningservice.cpp
     src/application/depositservice.h
     src/application/depositservice.cpp
+    src/application/depositauthorizationdecider.h
+    src/application/depositauthorizationdecider.cpp
     src/application/withdrawalservice.h
     src/application/withdrawalservice.cpp
     src/application/feeservice.h
@@ -154,6 +154,8 @@ add_executable(CoreBanking
     src/infrastructure/repository/countryrepository.cpp
     src/infrastructure/repository/transactionrepository.h
     src/infrastructure/repository/transactionrepository.cpp
+    src/infrastructure/repository/auditeventrepository.h
+    src/infrastructure/repository/auditeventrepository.cpp
     src/infrastructure/repository/transactionentryrepository.h
     src/infrastructure/repository/transactionentryrepository.cpp
     src/infrastructure/repository/transferrepository.h
@@ -200,6 +202,8 @@ add_executable(CoreBanking
     src/web/actorcontextresolver.h
     src/web/testactorcontextresolver.h
     src/web/testactorcontextresolver.cpp
+    src/web/depositidentitygate.h
+    src/web/depositidentitygate.cpp
     src/web/branchcontroller.h
     src/web/branchcontroller.cpp
     src/web/citycontroller.h
@@ -248,9 +252,55 @@ add_executable(CoreBanking
     src/web/trialbalancecontroller.cpp
 )
 
+add_executable(CoreBanking
+    src/main.cpp
+    ${COREBANKING_SOURCES}
+)
+
 target_link_libraries(CoreBanking
     PRIVATE
         Qt5::Core
         Qt5::Sql
         Qt5::Network
 )
+
+# Opt-in, offline, fake-based tests. Disabled by default so the normal
+# application build and its targets are unchanged. Configure a separate build
+# directory outside the checkout with -DCOREBANKING_OFFLINE_TESTS=ON.
+option(COREBANKING_OFFLINE_TESTS
+    "Build offline fake-based test executables" OFF)
+
+if(COREBANKING_OFFLINE_TESTS)
+    enable_testing()
+
+    add_library(CoreBankingOfflineLib STATIC ${COREBANKING_SOURCES})
+    target_include_directories(CoreBankingOfflineLib
+        PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(CoreBankingOfflineLib
+        PUBLIC
+            Qt5::Core
+            Qt5::Sql
+            Qt5::Network
+    )
+
+    add_executable(deposit_orchestration_test
+        tests/deposit_orchestration_test.cpp)
+    target_link_libraries(deposit_orchestration_test
+        PRIVATE CoreBankingOfflineLib)
+    add_test(NAME deposit_orchestration_test
+        COMMAND deposit_orchestration_test)
+
+    add_executable(statement_http_500_test
+        tests/statement_http_500_test.cpp)
+    target_link_libraries(statement_http_500_test
+        PRIVATE CoreBankingOfflineLib)
+    add_test(NAME statement_http_500_test
+        COMMAND statement_http_500_test)
+
+    add_executable(test_actor_context_resolver_test
+        tests/test_actor_context_resolver_test.cpp)
+    target_link_libraries(test_actor_context_resolver_test
+        PRIVATE CoreBankingOfflineLib)
+    add_test(NAME test_actor_context_resolver_test
+        COMMAND test_actor_context_resolver_test)
+endif()

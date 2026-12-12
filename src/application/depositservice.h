@@ -4,6 +4,11 @@
 #include <QString>
 #include <QtGlobal>
 
+#include "contracts/actorcontext.h"
+#include "contracts/iauthorizationdecider.h"
+
+#include <optional>
+
 class ITransactionUnitOfWorkFactory;
 
 struct DepositResult
@@ -27,16 +32,19 @@ class DepositService
 {
 public:
     DepositService(ITransactionUnitOfWorkFactory& unitOfWorkFactory,
-                   const QString& settlementLedgerAccountCode);
+                   const QString& settlementLedgerAccountCode,
+                   AccessControl::IAuthorizationDecider* authorizationDecider = nullptr);
 
     DepositResult deposit(qint64 accountId,
                           const QString& amount,
                           const QString& description,
-                          const QString& idempotencyKey);
+                          const QString& idempotencyKey,
+                          const std::optional<AccessControl::ActorContext>& actor);
 
 private:
     ITransactionUnitOfWorkFactory& m_unitOfWorkFactory;
     QString m_settlementLedgerAccountCode;
+    AccessControl::IAuthorizationDecider* m_authorizationDecider = nullptr;
 };
 
 #endif // DEPOSITSERVICE_H

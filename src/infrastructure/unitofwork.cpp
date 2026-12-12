@@ -1,6 +1,7 @@
 #include "unitofwork.h"
 
 #include "repository/accountstaterepository.h"
+#include "repository/auditeventrepository.h"
 #include "repository/balancerepository.h"
 #include "repository/holdrepository.h"
 #include "repository/journalrepository.h"
@@ -19,7 +20,9 @@ UnitOfWork::UnitOfWork(const QSqlDatabase& database)
       m_accountStateRepository(
           std::make_unique<AccountStateRepository>(m_database)),
       m_holdRepository(
-          std::make_unique<HoldRepository>(m_database))
+          std::make_unique<HoldRepository>(m_database)),
+      m_auditEventRepository(
+          std::make_unique<AuditEventRepository>(m_database))
 {
 }
 
@@ -188,6 +191,11 @@ IAccountStateRepository& UnitOfWork::accounts()
 IHoldRepository& UnitOfWork::holds()
 {
     return *m_holdRepository;
+}
+
+AccessControl::IAuditEventRepository& UnitOfWork::audits()
+{
+    return *m_auditEventRepository;
 }
 
 bool UnitOfWork::isActive() const
