@@ -4022,6 +4022,57 @@ ctest --test-dir /tmp/opencode/cb-offline-build2 --output-on-failure
 - اتمیک‌بودن واقعی PostgreSQL و مجوز مؤثر `INSERT` نویسندهٔ `audit_event` هنوز تأیید نشده؛ فعال‌سازی تولید مسدود است.
 - هیچ منبع معتبر ownership/scope یا decider واقعی وجود ندارد؛ wiring واقعی fail-closed است.
 
+### 18.62 آداپتور خواندنی مالکیت حساب واریز — 2026-12-14 (offline/fake-verified)
+
+#### دامنه و مبنا
+
+- هدف: پیاده‌سازی کوچک‌ترین آداپتور خواندنی `AccessControl::IAccountOwnershipFacts` برای قاعدهٔ مالکیت واریز، بدون wiring به startup/HTTP/مسیر واریز.
+- مبنا: worktree موجود شامل Migration 023 untracked؛ هیچ فایل موجودی حذف/بازنویسی نشد و 023 تغییر نکرد.
+- خارج از دامنه: اتصال دیتابیس، اجرای SQL/Migration، ساخت binding/principal، credential، احراز هویت، مجوز اپراتور، تغییر مرز تراکنش، staging/commit/push.
+
+#### فایل‌های تغییرکرده
+
+- `src/infrastructure/repository/accountownershipfactsrepository.h/.cpp` (جدید) — پیاده‌سازی read-only قرارداد موجود.
+- `tests/account_ownership_facts_test.cpp` (جدید) — آزمون‌های offline/fake.
+- `CMakeLists.txt` — افزودن منبع آداپتور و target آفلاین `account_ownership_facts_test`.
+- `docs/PROJECT_CONTEXT.md` و `docs/PROJECT_HISTORY.md`.
+
+#### رفتار
+
+- `SERVICE` بدون کوئری `DoesNotOwn` می‌دهد؛ فقط `PERSON` کوئری می‌شود.
+- یک `SELECT EXISTS` پارامتری روی `api_principal`، `api_principal_customer_binding`، `customer` و `account_owner`؛ شرط‌ها: triple دقیق، principal فعال PERSON، binding فعال، customer فعال، account_owner فعال و `valid_from <= CURRENT_DATE <= valid_to` (یا `valid_to IS NULL`).
+- نبود ردیف → `DoesNotOwn`؛ خطای `exec`/نبود ردیف نتیجه/مقدار NULL → `Unavailable`؛ هیچ خطایی `Owns` نمی‌شود.
+- بدون cache، بدون قاعدهٔ جدید، بدون تغییر `DepositService`/`main.cpp`/HTTP/legacy/test actor/PATCH Province.
+
+#### دستورها و نتایج
+
+```bash
+git diff --check
+# exit 0
+
+cmake --build /home/it4850/Projects/build-CoreBanking-Desktop-Debug -j2
+# [100%] Built target CoreBanking — exit 0
+
+cmake -S /home/it4850/Projects/CoreBanking -B /tmp/opencode/cb-offline-build-ownership \
+  -DCOREBANKING_OFFLINE_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+# Configure/Generate done — exit 0
+
+cmake --build /tmp/opencode/cb-offline-build-ownership -j2
+# Built target account_ownership_facts_test — exit 0
+
+ctest --test-dir /tmp/opencode/cb-offline-build-ownership --output-on-failure
+# 100% tests passed, 0 tests failed out of 4 — exit 0
+```
+
+- اجرای مستقیم `account_ownership_facts_test`: ۹ بررسی پاس شد؛ فقط warning مورد انتظار `QSqlQuery::prepare: database not open` برای تست lookup failure چاپ شد.
+
+#### تأییدنشده / محدودیت‌ها
+
+- predicateهای SQL (join، status، `CURRENT_DATE`، `account_owner` date range) روی PostgreSQL اجرا نشده‌اند؛ تست‌ها فقط short-circuit SERVICE، نگاشت خطای lookup به `Unavailable` و رفتار fail-closed decider با factهای شبیه‌سازی‌شده را تأیید می‌کنند.
+- مرز تاریخ در آداپتور `CURRENT_DATE` نشست دیتابیس و `valid_to` شامل (`>=`) است؛ هیچ reader موجود این قرارداد را تعریف نکرده و timezone تجاری تأییدنشده باقی مانده است.
+- آداپتور به هیچ مسیر اجرایی وصل نیست؛ wiring واقعی، منبع `IOperatorScopeFacts`، resolver هویت و binding واقعی همچنان وجود ندارند.
+- مجوز در `DepositService` پیش از `unitOfWork->begin()` اجرا می‌شود و آداپتور connection مستقل دارد؛ بررسی مالکیت در همان تراکنش واریز نیست. این شکاف در این مرحله تغییر نکرد.
+
 ## 19. قاعده پایانی تاریخچه
 
 History شاهد اتفاقات گذشته است. برای هر نتیجه، محیط و محدوده آزمون مشخص شود. اگر کاربر وضعیت جدیدی از تست تأیید کرد، وضعیت خلاصه باید به‌روز شود، ولی نباید جزئیات نامشخص مانند نام دیتابیس، پاسخ HTTP یا خروجی SQL حدس زده شود.

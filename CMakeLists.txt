@@ -120,6 +120,8 @@ set(COREBANKING_SOURCES
     src/infrastructure/repository/accountbalancerepository.cpp
     src/infrastructure/repository/accountstaterepository.h
     src/infrastructure/repository/accountstaterepository.cpp
+    src/infrastructure/repository/accountownershipfactsrepository.h
+    src/infrastructure/repository/accountownershipfactsrepository.cpp
     src/infrastructure/repository/balancerepository.h
     src/infrastructure/repository/balancerepository.cpp
     src/infrastructure/repository/holdrepository.h
@@ -303,4 +305,11 @@ if(COREBANKING_OFFLINE_TESTS)
         PRIVATE CoreBankingOfflineLib)
     add_test(NAME test_actor_context_resolver_test
         COMMAND test_actor_context_resolver_test)
+
+    add_executable(account_ownership_facts_test
+        tests/account_ownership_facts_test.cpp)
+    target_link_libraries(account_ownership_facts_test
+        PRIVATE CoreBankingOfflineLib)
+    add_test(NAME account_ownership_facts_test
+        COMMAND account_ownership_facts_test)
 endif()
