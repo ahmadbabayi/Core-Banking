@@ -4027,7 +4027,7 @@ ctest --test-dir /tmp/opencode/cb-offline-build2 --output-on-failure
 #### دامنه و مبنا
 
 - هدف: پیاده‌سازی کوچک‌ترین آداپتور خواندنی `AccessControl::IAccountOwnershipFacts` برای قاعدهٔ مالکیت واریز، بدون wiring به startup/HTTP/مسیر واریز.
-- مبنا: worktree موجود شامل Migration 023 untracked؛ هیچ فایل موجودی حذف/بازنویسی نشد و 023 تغییر نکرد.
+- مبنا: worktree موجود شامل Migration 023 (در زمان اجرا untracked؛ در baseline `a7301c4` tracked)؛ هیچ فایل موجودی حذف/بازنویسی نشد و 023 تغییر نکرد.
 - خارج از دامنه: اتصال دیتابیس، اجرای SQL/Migration، ساخت binding/principal، credential، احراز هویت، مجوز اپراتور، تغییر مرز تراکنش، staging/commit/push.
 
 #### فایل‌های تغییرکرده
@@ -4072,6 +4072,16 @@ ctest --test-dir /tmp/opencode/cb-offline-build-ownership --output-on-failure
 - مرز تاریخ در آداپتور `CURRENT_DATE` نشست دیتابیس و `valid_to` شامل (`>=`) است؛ هیچ reader موجود این قرارداد را تعریف نکرده و timezone تجاری تأییدنشده باقی مانده است.
 - آداپتور به هیچ مسیر اجرایی وصل نیست؛ wiring واقعی، منبع `IOperatorScopeFacts`، resolver هویت و binding واقعی همچنان وجود ندارند.
 - مجوز در `DepositService` پیش از `unitOfWork->begin()` اجرا می‌شود و آداپتور connection مستقل دارد؛ بررسی مالکیت در همان تراکنش واریز نیست. این شکاف در این مرحله تغییر نکرد.
+
+### 18.63 بستن مرحلهٔ actor/audit واریز — 2026-12-14
+
+- **وضعیت: Implemented; not verified through the API against the main database.**
+- Baseline بازبینی‌شده: `a7301c4`.
+- Clean checkout در حالت آفلاین هر چهار آزمون را پاس کرد: `deposit_orchestration_test`، `statement_http_500_test`، `test_actor_context_resolver_test` و `account_ownership_facts_test`. predicateهای SQL روی PostgreSQL و رفتار واقعی API تأیید نشدند.
+- Migration 023 tracked است و طبق گزارش کاربر قبلاً اعمال شده؛ در این closeout دوباره اجرا یا اعتبارسنجی نشد.
+- `AccountOwnershipFactsRepository` همچنان unwired است.
+- سرور فعلی همان مسیر legacy واریز را دارد: هیچ resolver هویت واقعی و هیچ authorization decider واقعی wired نیست؛ APIهای موجود actor ذخیره‌شده، رویداد audit موفق یا ماندهٔ حساب لازم برای acceptance را expose نمی‌کنند.
+- در این closeout هیچ کد، config، دیتابیس یا API تغییر نکرد؛ فقط مستندات به‌روز شد.
 
 ## 19. قاعده پایانی تاریخچه
 
