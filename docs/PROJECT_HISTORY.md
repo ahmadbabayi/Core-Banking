@@ -4105,7 +4105,7 @@ ctest --test-dir /tmp/opencode/cb-offline-build-ownership --output-on-failure
 - `alg` باید دقیقاً `RS256` باشد؛ `none`، `HS256` و سایر الگوریتم‌ها `UnsupportedAlgorithm`.
 - `kid` باید رشتهٔ غیرblank و در map کلیدهای trusted موجود باشد؛ کلید ناشناخته `UnknownKey`. هیچ JWKS، `jku`، URL یا metadata از توکن خوانده یا fetch نمی‌شود.
 - امضا روی `header.payload` دقیقاً همان segmentهای دریافتی با RSA PKCS#1 v1.5 و SHA-256 بررسی می‌شود؛ امضای نامعتبر `InvalidSignature`.
-- `typ` باید `Bearer` باشد (نشانگر access token در Keycloak)؛ `typ=ID` به‌عنوان ID token رد می‌شود و `typ` غایب/دیگر `MalformedToken` است.
+- JOSE header `typ` باید `Bearer` باشد؛ `typ=ID` به‌عنوان ID token رد می‌شود و `typ` غایب/دیگر `MalformedToken` است. این بررسی با نشانگر payload `typ=Bearer` در Keycloak یکی نیست و در بخش 18.65 به‌عنوان شکاف سازگاری ثبت شد.
 - `iss` دقیقاً برابر issuer پیکربندی‌شده؛ `aud` به‌صورت string یا array شامل audience پیکربندی‌شده؛ `azp` دقیقاً برابر sign-in client؛ `sub` رشتهٔ غیرblank؛ `exp` عددی و معتبر.
 - توکن در `now >= exp` منقضی است؛ `nbf` در صورت وجود باید `now >= nbf` باشد؛ `iat` در صورت وجود نباید از `now` جلوتر باشد. `nbf`/`iat` غیرعددی `MalformedToken`.
 - خروجی موفق فقط `(iss, sub)` است. هیچ PERSON status، binding 023، ownership، نقش، scope یا مجوز واریز استنتاج نمی‌شود.
@@ -4160,6 +4160,118 @@ git diff --check
 - هیچ principal، binding 023، PERSON status، ownership یا مجوز واریز ساخته/استنتاج نشده است.
 - وضعیت مرحلهٔ actor/audit واریز بدون تغییر و همچنان **Implemented; not verified through the API against the main database** است.
 - `tests/access_token_validator_test.cpp` به‌خاطر ignore بودن `tests/` در `git status` دیده نمی‌شود؛ برای commit باید به‌صورت صریح force-add شود (این مرحله staging انجام نداد).
+
+### 18.65 قرارداد توکن Keycloak برای تولید — مستندسازی فقط (2026-12-15)
+
+#### محدوده
+
+- ثبت قرارداد پیشنهادی تولید برای اعتبارسنج access token و Keycloak، بدون پیاده‌سازی، wiring، پیکربندی یا تغییر رفتار.
+- بدون نصب/اجرای Keycloak، بدون Gateway، بدون تغییر HTTP routing، actor resolution، `DepositService`، `main.cpp` یا flow واریز.
+- بدون PostgreSQL، Migration 023، principal/binding، legacy deposit، development test actor یا PATCH Province.
+- بدون درخواست/ثبت/ذخیرهٔ توکن خام، credential یا `Authorization` header.
+
+#### منابع بررسی‌شده
+
+- مستندات رسمی Keycloak **26.8.2**، Server Administration Guide: OIDC endpoints/discovery، audience support، service accounts، token exchange، rotating/passive/compromised keys، و session revocation.
+- سورس Keycloak 26.8.2: `TokenManager` (تنظیم `token.type(...)` روی payload و `TOKEN_TYPE_ID` برای ID token)، `TokenUtil` (`TOKEN_TYPE_BEARER`)، `AccessToken`/`JsonWebToken` (claim `typ` در payload)، و `JWSBuilder` (فیلد `typ` در JOSE header فقط وقتی caller مقدار بدهد).
+- `src/application/accesstokenvalidator.h/.cpp`، `src/application/contracts/iaccesstokenvalidator.h` و `tests/access_token_validator_test.cpp` در مخزن.
+
+#### یافته‌های تأییدشده
+
+- اعتبارسنج committed فقط `RS256` را می‌پذیرد، کلید را از map صریح `kid -> PEM` می‌گیرد، هیچ discovery/JWKS/URL از توکن fetch نمی‌کند، و `iss`/`aud`/`azp`/`sub`/`exp`/`nbf`/`iat` را طبق قرارداد بررسی می‌کند.
+- اعتبارسنج committed نشانگر access token را از **JOSE header `typ`** می‌خواند و `Bearer` می‌خواهد.
+- Keycloak نشانگر access token را در **payload `typ`** با مقدار `Bearer` قرار می‌دهد؛ ID token مقدار `typ=ID` دارد. JOSE header `typ` یک فیلد جداگانه است و نشانگر access token نیست.
+- بنابراین توکن واقعی Keycloak ممکن است با `MalformedToken` رد شود؛ این یک شکاف سازگاری است، نه تأیید سازگاری. اصلاح آن نیازمند تغییر کد در مرحلهٔ جداگانه و پس از تأیید است (این اصلاح در بخش 18.66 انجام و با آزمون آفلاین تأیید شد).
+- fixture تست `typ` را در JOSE header می‌گذارد و همین رفتار را تأیید می‌کند؛ آزمون offline سازگاری با Keycloak واقعی را اثبات نمی‌کند.
+
+#### قرارداد ثبت‌شده در Context
+
+- pin کردن دقیق `iss` مطابق discovery و مقایسهٔ `issuer`/`jwks_uri` پیش از wiring.
+- دریافت کلید فقط از `jwks_uri` مورد اعتماد، cache بر اساس `kid`، refresh کنترل‌شده برای `kid` ناشناخته، fail-closed در خطا/پاسخ خالی، و ممنوعیت `jku`/`x5u`/`jwk` از توکن.
+- نگهداری کلیدهای passive تا انقضای توکن‌های قدیمی به‌علاوهٔ skew و رویهٔ کلید compromised.
+- audience `corebanking-api` با audience mapper روی `corebanking-web`، و الزام هم‌زمان `aud` و `azp=corebanking-web`.
+- بررسی payload `typ=Bearer` به‌صورت case-sensitive، رد `ID`/غایب/`bearer`، و عدم اتکا به JOSE header `typ`.
+- سیاست فقط کاربر انسانی: رد service account و token exchange، با محدودیت سمت Keycloak به‌عنوان کنترل اصلی و بررسی‌های Core به‌عنوان defense-in-depth.
+- چرخهٔ `(iss, sub)` برای binding 023: بدون email/username، بدون ارث‌بری پس از delete/recreate، و بی‌اعتبار شدن در restore/migration/تغییر issuer.
+- تفکیک revocation نشست Keycloak از deactivation در Core؛ توکن access پس از logout تا `exp` معتبر می‌ماند.
+- عمر توکن و clock skew به‌عنوان تصمیم مالک، بدون فرض مقدار پیش‌فرض.
+
+#### فایل‌های تغییرکرده
+
+- `docs/PROJECT_CONTEXT.md` — افزودن بخش 18.6 و به‌روزرسانی خلاصهٔ وضعیت؛ اصلاح عبارت `typ` برای تفکیک JOSE header از payload.
+- `docs/PROJECT_HISTORY.md` — اصلاح عبارت `typ` در 18.64 و افزودن همین بخش 18.65.
+
+#### دستورها و نتایج
+
+```bash
+git diff --check
+# exit 0
+```
+
+- Build، آزمون API، SQL یا اجرای Keycloak در این مرحله اجرا نشد؛ دامنه فقط مستندسازی بود.
+- هیچ فایل کد، پیکربندی، Schema یا دادهٔ دیتابیس تغییر نکرد.
+
+#### تأییدنشده / محدودیت‌ها
+
+- سازگاری با توکن واقعی Keycloak **تأییدنشده** است؛ هیچ realm مستقر، discovery واقعی، JWKS یا توکن واقعی بررسی نشد.
+- نسخه/URL محیط تولید ناشناخته است و در سند جای‌نگهدار باقی مانده؛ نسخهٔ مستندات مرجع 26.8.2 است، نه نسخهٔ deployment.
+- رفتار واقعی JOSE header `typ` در deployment، محل audience mapper، تنظیمات service account/token exchange، سیاست rotation و عمر توکن تأیید نشده‌اند.
+- wiring اعتبارسنج به HTTP/actor resolution/`DepositService` انجام نشد و مجاز نیست تا ورودی‌های بخش 18.6.3 تأمین شوند.
+- وضعیت actor/audit واریز بدون تغییر و همچنان **Implemented; not verified through the API against the main database** است.
+
+### 18.66 اصلاح بررسی نوع access token Keycloak — 2026-12-15
+
+#### محدوده
+
+- اصلاح محل بررسی نشانگر نوع توکن در `AccessTokenValidator`: حذف الزام JOSE header `typ` و بررسی payload امضاشده.
+- بدون نصب/تماس با Keycloak، بدون JWKS fetching، بدون wiring HTTP/واریز، بدون PostgreSQL/Migration 023، و بدون principal/binding.
+- بدون تغییر legacy deposit، development test actor یا PATCH Province.
+
+#### فایل‌های تغییرکرده
+
+- `src/application/accesstokenvalidator.cpp` — حذف بررسی JOSE header `typ`؛ افزودن بررسی payload `typ` پس از تأیید امضا. بررسی `alg`/`kid`/امضا و claimهای `iss`/`aud`/`azp`/`sub`/`exp`/`nbf`/`iat` بدون تغییر ماند.
+- `tests/access_token_validator_test.cpp` — fixture پیش‌فرض به header `typ=JWT` و payload `typ=Bearer` تغییر کرد؛ آزمون‌های regression نوع توکن اضافه شدند.
+- `docs/PROJECT_CONTEXT.md` و `docs/PROJECT_HISTORY.md` — ثبت اصلاح و نتایج واقعی.
+
+#### رفتار اصلاح‌شده
+
+- JOSE header `typ` دیگر شرط پذیرش نیست و هیچ مقدار ثابتی برای آن hard-code نشده است.
+- پس از موفقیت بررسی امضا، payload `typ` باید رشتهٔ دقیق `Bearer` باشد.
+- payload `typ=ID` → `IdTokenRejected`؛ payload `typ` غایب، غیررشته یا هر مقدار دیگر → `MalformedToken`.
+- توکنی که `Bearer` فقط در JOSE header دارد و payload آن `typ` ندارد رد می‌شود.
+- ترتیب بررسی: `alg` → `kid`/کلید trusted → امضا → payload `typ` → `iss` → `aud` → `azp` → `sub` → `exp`/`nbf`/`iat`.
+
+#### آزمون‌های جدید
+
+- پذیرش توکن معتبر با JOSE header `typ=JWT` و payload `typ=Bearer`.
+- پذیرش توکن معتبر بدون JOSE header `typ` و با payload `typ=Bearer`.
+- رد payload `typ=ID` حتی وقتی JOSE header `typ=Bearer` است.
+- رد payload `typ` غایب، غیررشته (`123`) و ناخواسته (`bearer`).
+- رد توکنی که `Bearer` فقط در JOSE header قرار دارد.
+
+#### دستورها و نتایج
+
+```bash
+cmake --build /tmp/opencode/cb-offline-build-token -j2
+# [100%] Built target access_token_validator_test — exit 0
+# CoreBanking و CoreBankingOfflineLib نیز ساخته شدند.
+
+ctest --test-dir /tmp/opencode/cb-offline-build-token --output-on-failure
+# 100% tests passed, 0 tests failed out of 5 — exit 0
+# deposit_orchestration_test، statement_http_500_test،
+# test_actor_context_resolver_test، account_ownership_facts_test،
+# access_token_validator_test
+
+/tmp/opencode/cb-offline-build-token/access_token_validator_test
+# ALL CHECKS PASSED — exit 0
+```
+
+#### تأییدنشده / محدودیت‌ها
+
+- سازگاری با توکن واقعی Keycloak همچنان **تأییدنشده** است؛ هیچ realm، discovery، JWKS یا توکن واقعی بررسی نشد.
+- شکل واقعی JOSE header `typ` در deployment و claimهای واقعی Keycloak تأیید نشده‌اند؛ آزمون‌ها فقط fixture آفلاین با شکل مورد انتظار Keycloak هستند.
+- JWKS fetching، rotation، wiring HTTP/actor resolution/`DepositService` و acceptance واریز انجام نشدند.
+- وضعیت actor/audit واریز بدون تغییر و همچنان **Implemented; not verified through the API against the main database** است.
 
 ## 19. قاعده پایانی تاریخچه
 

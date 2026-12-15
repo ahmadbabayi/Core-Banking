@@ -123,12 +123,11 @@ QString base64Url(const QByteArray& input)
 }
 
 QJsonObject makeHeader(const QString& kid = kTrustedKid,
-                       const QString& type = QStringLiteral("Bearer"),
                        const QString& algorithm = QStringLiteral("RS256"))
 {
     QJsonObject header;
     header.insert(QStringLiteral("alg"), algorithm);
-    header.insert(QStringLiteral("typ"), type);
+    header.insert(QStringLiteral("typ"), QStringLiteral("JWT"));
     header.insert(QStringLiteral("kid"), kid);
     return header;
 }
@@ -140,6 +139,7 @@ QJsonObject makePayload()
     payload.insert(QStringLiteral("aud"), kAudience);
     payload.insert(QStringLiteral("azp"), kAuthorizedParty);
     payload.insert(QStringLiteral("sub"), QStringLiteral("user-123"));
+    payload.insert(QStringLiteral("typ"), QStringLiteral("Bearer"));
     payload.insert(QStringLiteral("exp"), static_cast<double>(kNowSeconds + 300));
     payload.insert(QStringLiteral("nbf"), static_cast<double>(kNowSeconds - 10));
     payload.insert(QStringLiteral("iat"), static_cast<double>(kNowSeconds - 10));
@@ -372,30 +372,64 @@ int main()
                     "non-numeric issued-at is rejected");
     }
 
-    // Algorithm and token type.
+    // Algorithm.
     expectError(validator,
-                makeJwt(makeHeader(kTrustedKid, QStringLiteral("Bearer"),
-                                   QStringLiteral("none")),
+                makeJwt(makeHeader(kTrustedKid, QStringLiteral("none")),
                         makePayload(), trustedKey),
                 AccessTokenValidationError::UnsupportedAlgorithm,
                 "alg=none is rejected");
     expectError(validator,
-                makeJwt(makeHeader(kTrustedKid, QStringLiteral("Bearer"),
-                                   QStringLiteral("HS256")),
+                makeJwt(makeHeader(kTrustedKid, QStringLiteral("HS256")),
                         makePayload(), trustedKey),
                 AccessTokenValidationError::UnsupportedAlgorithm,
                 "alg=HS256 is rejected");
-    expectError(validator,
-                makeJwt(makeHeader(kTrustedKid, QStringLiteral("ID")),
-                        makePayload(), trustedKey),
-                AccessTokenValidationError::IdTokenRejected,
-                "ID token is rejected");
+
+    // Token type: Keycloak places the access-token marker in the signed
+    // payload, not in the JOSE header. The header typ is not proof of type.
     {
         QJsonObject header = makeHeader();
         header.remove(QStringLiteral("typ"));
-        expectError(validator, makeJwt(header, makePayload(), trustedKey),
+        expectValid(validator, makeJwt(header, makePayload(), trustedKey),
+                    "valid token without JOSE header typ is accepted");
+    }
+    {
+        QJsonObject header = makeHeader();
+        header.insert(QStringLiteral("typ"), QStringLiteral("Bearer"));
+        QJsonObject payload = makePayload();
+        payload.insert(QStringLiteral("typ"), QStringLiteral("ID"));
+        expectError(validator, makeJwt(header, payload, trustedKey),
+                    AccessTokenValidationError::IdTokenRejected,
+                    "payload typ=ID is rejected even when JOSE header typ=Bearer");
+    }
+    {
+        QJsonObject payload = makePayload();
+        payload.remove(QStringLiteral("typ"));
+        expectError(validator, makeJwt(makeHeader(), payload, trustedKey),
                     AccessTokenValidationError::MalformedToken,
-                    "missing typ is rejected");
+                    "missing payload typ is rejected");
+    }
+    {
+        QJsonObject payload = makePayload();
+        payload.insert(QStringLiteral("typ"), 123);
+        expectError(validator, makeJwt(makeHeader(), payload, trustedKey),
+                    AccessTokenValidationError::MalformedToken,
+                    "non-string payload typ is rejected");
+    }
+    {
+        QJsonObject payload = makePayload();
+        payload.insert(QStringLiteral("typ"), QStringLiteral("bearer"));
+        expectError(validator, makeJwt(makeHeader(), payload, trustedKey),
+                    AccessTokenValidationError::MalformedToken,
+                    "unexpected payload typ is rejected");
+    }
+    {
+        QJsonObject header = makeHeader();
+        header.insert(QStringLiteral("typ"), QStringLiteral("Bearer"));
+        QJsonObject payload = makePayload();
+        payload.remove(QStringLiteral("typ"));
+        expectError(validator, makeJwt(header, payload, trustedKey),
+                    AccessTokenValidationError::MalformedToken,
+                    "Bearer in the JOSE header alone is not accepted");
     }
 
     // Malformed tokens.

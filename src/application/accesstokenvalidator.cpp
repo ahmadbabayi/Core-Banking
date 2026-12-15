@@ -209,18 +209,6 @@ AccessTokenValidationResult AccessTokenValidator::validateAt(const QString& bear
         return failure(AccessTokenValidationError::MalformedToken);
     }
 
-    // Keycloak access tokens carry typ=Bearer; ID tokens carry typ=ID.
-    // Only the access-token marker is accepted.
-    const QJsonValue typeValue = header.value(QStringLiteral("typ"));
-    if (!typeValue.isString())
-        return failure(AccessTokenValidationError::MalformedToken);
-
-    const QString type = typeValue.toString();
-    if (type == QString::fromLatin1(kIdTokenType))
-        return failure(AccessTokenValidationError::IdTokenRejected);
-    if (type != QString::fromLatin1(kAccessTokenType))
-        return failure(AccessTokenValidationError::MalformedToken);
-
     const QJsonValue algorithmValue = header.value(QStringLiteral("alg"));
     if (!algorithmValue.isString() ||
         algorithmValue.toString() != QStringLiteral("RS256"))
@@ -242,6 +230,19 @@ AccessTokenValidationResult AccessTokenValidator::validateAt(const QString& bear
     const QByteArray signingInput = segments.at(0) + '.' + segments.at(1);
     if (!verifyRs256Signature(signingInput, signatureBytes, key.value()))
         return failure(AccessTokenValidationError::InvalidSignature);
+
+    // Keycloak places the access-token marker in the signed payload, not in
+    // the JOSE header. The header typ must not be treated as proof of token
+    // type, so only the verified payload typ is checked here.
+    const QJsonValue typeValue = payload.value(QStringLiteral("typ"));
+    if (!typeValue.isString())
+        return failure(AccessTokenValidationError::MalformedToken);
+
+    const QString type = typeValue.toString();
+    if (type == QString::fromLatin1(kIdTokenType))
+        return failure(AccessTokenValidationError::IdTokenRejected);
+    if (type != QString::fromLatin1(kAccessTokenType))
+        return failure(AccessTokenValidationError::MalformedToken);
 
     const QJsonValue issuerValue = payload.value(QStringLiteral("iss"));
     if (!issuerValue.isString() || issuerValue.toString() != m_config.issuer)

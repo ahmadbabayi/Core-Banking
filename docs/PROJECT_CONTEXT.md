@@ -14,7 +14,9 @@
 
 ### وضعیت جاری — 2026-12-14
 
-- **اعتبارسنج مستقل access token (JWT) + شبیه‌ساز offline صادرکننده — 2026-12-15 (offline-verified؛ unwired؛ Keycloak واقعی و acceptance واریز تأییدنشده):** `AccessTokenValidator` در `src/application/accesstokenvalidator.h/.cpp` با قرارداد `AccessControl::IAccessTokenValidator` و `ValidatedAccessToken{issuer, subject}` اضافه شد و هیچ مسیر HTTP، actor resolution، `DepositService`، `main.cpp` یا flow واریز تغییر نکرد. فقط `RS256` پذیرفته می‌شود؛ کلید عمومی RSA از map صریح `kid -> PEM` انتخاب می‌شود و هیچ JWKS/URL/issuer metadata از توکن خوانده یا fetch نمی‌شود. `iss` باید دقیقاً برابر issuer پیکربندی‌شده باشد؛ `aud` به‌صورت string یا array و شامل audience پیکربندی‌شده؛ `azp` دقیقاً برابر sign-in client؛ `sub` رشتهٔ غیرblank؛ `exp` عددی و معتبر؛ `nbf` و `iat` در صورت وجود بررسی می‌شوند. `typ` باید `Bearer` باشد (نشانگر access token در Keycloak) و `typ=ID` به‌عنوان ID token رد می‌شود. زمان با clock تزریق‌پذیر یا `validateAt(token, nowUtc)` قابل تعیین است. خروجی فقط زوج معتبر `(iss, sub)` یا خطای validation است؛ هیچ PERSON status، binding 023، ownership یا مجوز واریز استنتاج نمی‌شود و هیچ token/credential/Authorization header لاگ نمی‌شود. قرارداد تست از audience `corebanking-api` و sign-in client `corebanking-web` استفاده می‌کند؛ هیچ issuer یا trust configuration تولیدی اضافه نشده است. **تأیید:** Build برنامه موفق؛ در build آفلاین `/tmp/opencode/cb-offline-build-token` هر پنج آزمون CTest پاس شدند (چهار آزمون موجود + `access_token_validator_test`). `CMakeLists.txt` اکنون `OpenSSL::Crypto` را برای build برنامه و کتابخانهٔ آفلاین لینک می‌کند. تست جدید کلیدهای RSA را در حافظه می‌سازد و fixtureها را در همان process امضا می‌کند؛ بدون server/network/key فایل/دیتابیس. پوشش: توکن معتبر، امضای نامعتبر، kid ناشناخته، issuer/audience/client اشتباه، منقضی و not-yet-valid، claimهای بدشکل، رد ID token، مرزهای زمانی exp/nbf/iat و نادیده‌گرفتن `jku`. این نتیجه فقط اعتبارسنجی offline است و سازگاری واقعی با Keycloak، provisioning/rotation کلید، wiring مرز HTTP و acceptance واریز را تأیید نمی‌کند. وضعیت مرحلهٔ actor/audit واریز همچنان **Implemented; not verified through the API against the main database** است.
+- **قرارداد توکن Keycloak برای تولید — فقط مستندسازی، بدون wiring (2026-12-15؛ سازگاری توکن واقعی تأییدنشده):** قرارداد پیشنهادی تولید در بخش 18.6 ثبت شد: pin کردن دقیق `iss` مطابق discovery، دریافت کلید فقط از `jwks_uri` مورد اعتماد با cache/refresh/rotation و fail-closed، audience `corebanking-api` برای resource و `azp=corebanking-web` برای sign-in client، بررسی `iss`/`aud`/`azp`/`sub`/`exp`/`nbf`/`iat`، سیاست فقط کاربر انسانی (رد service account و token exchange)، و چرخهٔ `(iss, sub)` برای binding 023. **اصلاح:** اعتبارسنج اکنون پس از تأیید امضا، `typ` را از payload امضاشده می‌خواند و دقیقاً `Bearer` می‌خواهد؛ JOSE header `typ` دیگر شرط نیست و به‌عنوان شاهد نوع توکن استفاده نمی‌شود. fixtureها به شکل Keycloak (header `typ=JWT` یا بدون آن، payload `typ=Bearer`) به‌روزرسانی و آزمون‌های regression اضافه شدند. Build آفلاین و هر پنج آزمون CTest پاس شدند. تا بررسی کنترل‌شدهٔ realm واقعی، سازگاری Keycloak تأییدنشده است؛ هیچ HTTP/DB/Keycloak/JWKS تغییر نکرد.
+
+- **اعتبارسنج مستقل access token (JWT) + شبیه‌ساز offline صادرکننده — 2026-12-15 (offline-verified؛ unwired؛ Keycloak واقعی و acceptance واریز تأییدنشده):** `AccessTokenValidator` در `src/application/accesstokenvalidator.h/.cpp` با قرارداد `AccessControl::IAccessTokenValidator` و `ValidatedAccessToken{issuer, subject}` اضافه شد و هیچ مسیر HTTP، actor resolution، `DepositService`، `main.cpp` یا flow واریز تغییر نکرد. فقط `RS256` پذیرفته می‌شود؛ کلید عمومی RSA از map صریح `kid -> PEM` انتخاب می‌شود و هیچ JWKS/URL/issuer metadata از توکن خوانده یا fetch نمی‌شود. `iss` باید دقیقاً برابر issuer پیکربندی‌شده باشد؛ `aud` به‌صورت string یا array و شامل audience پیکربندی‌شده؛ `azp` دقیقاً برابر sign-in client؛ `sub` رشتهٔ غیرblank؛ `exp` عددی و معتبر؛ `nbf` و `iat` در صورت وجود بررسی می‌شوند. JOSE header `typ` باید `Bearer` باشد؛ این با نشانگر payload `typ=Bearer` در Keycloak یکی نیست (Keycloak نشانگر access token را در payload می‌گذارد) و `typ=ID` به‌عنوان ID token رد می‌شود. زمان با clock تزریق‌پذیر یا `validateAt(token, nowUtc)` قابل تعیین است. خروجی فقط زوج معتبر `(iss, sub)` یا خطای validation است؛ هیچ PERSON status، binding 023، ownership یا مجوز واریز استنتاج نمی‌شود و هیچ token/credential/Authorization header لاگ نمی‌شود. قرارداد تست از audience `corebanking-api` و sign-in client `corebanking-web` استفاده می‌کند؛ هیچ issuer یا trust configuration تولیدی اضافه نشده است. **تأیید:** Build برنامه موفق؛ در build آفلاین `/tmp/opencode/cb-offline-build-token` هر پنج آزمون CTest پاس شدند (چهار آزمون موجود + `access_token_validator_test`). `CMakeLists.txt` اکنون `OpenSSL::Crypto` را برای build برنامه و کتابخانهٔ آفلاین لینک می‌کند. تست جدید کلیدهای RSA را در حافظه می‌سازد و fixtureها را در همان process امضا می‌کند؛ بدون server/network/key فایل/دیتابیس. پوشش: توکن معتبر، امضای نامعتبر، kid ناشناخته، issuer/audience/client اشتباه، منقضی و not-yet-valid، claimهای بدشکل، رد ID token، مرزهای زمانی exp/nbf/iat و نادیده‌گرفتن `jku`. این نتیجه فقط اعتبارسنجی offline است و سازگاری واقعی با Keycloak، provisioning/rotation کلید، wiring مرز HTTP و acceptance واریز را تأیید نمی‌کند. وضعیت مرحلهٔ actor/audit واریز همچنان **Implemented; not verified through the API against the main database** است.
 
 - **بستن مرحلهٔ actor/audit واریز و مرحلهٔ بعد — 2026-12-14:** وضعیت closeout: **Implemented; not verified through the API against the main database.** Baseline `a7301c4`؛ clean checkout هر چهار آزمون آفلاین را پاس کرد، اما predicateهای SQL روی PostgreSQL و رفتار واقعی API تأیید نشدند. Migration 023 tracked و طبق گزارش قبلاً اعمال شده است (دوباره اجرا/اعتبارسنجی نشد). آداپتور مالکیت همچنان unwired است و سرور فعلی مسیر legacy واریز را دارد: resolver هویت واقعی و authorization decider wired نیستند و APIهای موجود actor ذخیره‌شده، رویداد audit موفق و ماندهٔ حساب را برای acceptance expose نمی‌کنند. **مرحلهٔ بعد — دامنه:** فقط واریز توسط مالک حساب؛ مجوز اپراتور، admin UI و تغییر endpointهای نامرتبط خارج از دامنه‌اند. **تصمیم اول:** انتخاب منبع هویت مورد اعتماد و تعریف نحوهٔ اعتبارسنجی assertion آن توسط Core؛ هنوز upstream authentication وجود ندارد. شناسهٔ پایدار و غیرقابل‌تخصیص‌مجدد شخص الزامی است؛ `customer_id` ارسالی در request یا هدر تأییدنشده قابل اتکا نیست. **مجوز:** resolve کردن principal احرازشده از طریق binding فعال Migration 023 به customer فعال و بررسی جداگانهٔ مالکیت از `account_owner`. پیش از فعال‌سازی باید مشخص شود چه کسی bindingها را تأیید/لغو می‌کند، بازهٔ اعتبار ownership چگونه تفسیر می‌شود، و revocation هم‌زمان نسبت به نوشتن واریز چگونه مدیریت می‌شود. پس از فعال‌سازی enforcement، درخواست unauthenticated/unauthorized نباید به legacy fallback کند. **Acceptance:** فقط main database از طریق API، با حساب و مبلغ واقعیِ صریحاً تأییدشده. پیش از اجرا، readback مجاز API برای actor ذخیره‌شده، رویداد audit موفق و اثر مالی تعریف شود. سپس یک واریز مجاز، replay idempotent یکسان بدون audit event یا اثر مالی تکراری، و رد درخواست غیرمجاز بدون هیچ نوشتن تأیید شود. استفاده از synthetic data، test database، direct SQL یا development test actor در این acceptance ممنوع است. در این مرحله هیچ implementation/wiring انجام نشد.
 
@@ -896,6 +898,86 @@ Hold API نیز پس از اجرای Migration 018 و آزمون یکپارچه�
 - این مرحله استخراج ساختاری است و Domain rules، رفع race، زمان مرجع، محاسبات دقیق یا آمادگی عملیاتی بانکی را تکمیل نمی‌کند.
 
 شرح تفصیلی اجرای 1A، 1A.1، 1B.1، 1C.1 و 1C.2 و شواهد آن در `PROJECT_HISTORY.md` بخش‌های 18.17، 18.18، 18.20، 18.21، 18.22 و 18.23 نگهداری می‌شود.
+
+### 18.6 قرارداد توکن Keycloak برای تولید — مستندسازی آمادگی (2026-12-15)
+
+**وضعیت:** این بخش قرارداد پیشنهادی، اصلاح محل بررسی نوع توکن، و شکاف‌های تأییدنشده را ثبت می‌کند. بررسی نوع توکن اکنون از payload امضاشده انجام می‌شود و با آزمون آفلاین تأیید شده است؛ `AccessTokenValidator` همچنان unwired است و **سازگاری با توکن واقعی Keycloak تأییدنشده** باقی می‌ماند، چون هیچ realm مستقر و هیچ شاهد توکن واقعی در دسترس نیست. نسخهٔ مستندات رسمی بررسی‌شده **Keycloak 26.8.2** است؛ نسخه، URL و تنظیمات محیط تولید ناشناخته‌اند و نباید حدس زده شوند. هیچ wiring، HTTP، دیتابیس، principal/binding یا Migration در این مرحله تغییر نکرد. وضعیت actor/audit واریز بدون تغییر و همچنان **Implemented; not verified through the API against the main database** است.
+
+**مبنا:** `src/application/accesstokenvalidator.h/.cpp`، `src/application/contracts/iaccesstokenvalidator.h`، `tests/access_token_validator_test.cpp`، و مستندات رسمی Keycloak 26.8.2 (Server Administration Guide: OIDC endpoints/discovery، audience support، service accounts، token exchange، key rotation/passive keys، session revocation). این بخش تصمیم جدیدی را «اعمال‌شده» اعلام نمی‌کند.
+
+#### 18.6.1 واقعیت‌های تأییدشده از پیاده‌سازی فعلی
+
+- فقط compact JWT سه‌بخشی با `alg=RS256` پذیرفته می‌شود؛ `none`، `HS256` و سایر الگوریتم‌ها رد می‌شوند.
+- کلید فقط از map صریح `kid -> PEM` انتخاب می‌شود. هیچ discovery، JWKS، `jku`، `x5u`، `jwk` یا URL/metadata از توکن خوانده یا fetch نمی‌شود.
+- `iss` باید دقیقاً برابر issuer پیکربندی‌شده باشد؛ `aud` به‌صورت string یا array و شامل audience پیکربندی‌شده؛ `azp` دقیقاً برابر sign-in client؛ `sub` رشتهٔ غیرblank؛ `exp` الزامی و معتبر؛ `nbf` و `iat` در صورت وجود عددی و بررسی‌شده.
+- اعتبارسنج پس از تأیید امضا، **payload `typ`** را می‌خواند و دقیقاً `Bearer` می‌خواهد؛ `typ=ID` را `IdTokenRejected` و غایب/غیررشته/دیگر را `MalformedToken` می‌کند. JOSE header `typ` شرط نیست و به‌عنوان شاهد نوع توکن استفاده نمی‌شود.
+- خروجی موفق فقط `(iss, sub)` است؛ هیچ نقش، scope، PERSON status، binding 023، ownership یا مجوز واریز استنتاج نمی‌شود.
+- هیچ token، credential یا `Authorization` header لاگ نمی‌شود.
+- fixture تست از issuer `https://issuer.test/realms/corebanking`، audience `corebanking-api` و sign-in client `corebanking-web` استفاده می‌کند؛ header پیش‌فرض `typ=JWT` است (یا در یک آزمون حذف می‌شود) و `typ=Bearer` در payload امضاشده قرار دارد. هیچ issuer/کلید تولیدی در برنامه وجود ندارد.
+
+#### 18.6.2 قرارداد پیشنهادی تولید (پیشنهاد؛ نیازمند تأیید و پیاده‌سازی جداگانه)
+
+**الف) pin کردن issuer و تأیید discovery**
+
+- issuer باید دقیقاً همان مقدار `issuer` باشد که realm منتشر می‌کند: `<root>/realms/{realm-name}`. هیچ normalization، حذف/افزودن `/` انتهایی، alias host، `http` به‌جای `https` یا issuer جایگزین پذیرفته نشود.
+- discovery endpoint مورد انتظار: `<root>/realms/{realm-name}/.well-known/openid-configuration`. پیش از wiring، `issuer` و `jwks_uri` این سند با مقادیر pin‌شده مقایسه شوند؛ اختلاف = توقف، نه fallback.
+- اعتبارسنج فعلی discovery را fetch نمی‌کند. مقدار pin‌شده باید از شواهد deployment گرفته شود، نه از توکن یا حدس. URL واقعی realm و نسخهٔ Keycloak همچنان ناشناخته‌اند و در این سند جای‌نگهدار باقی می‌مانند.
+
+**ب) دریافت کلید از `jwks_uri` مورد اعتماد، refresh/rotation و fail-closed**
+
+- در تولید، کلیدها فقط از `jwks_uri` پیکربندی‌شده/تأییدشده از discovery دریافت شوند؛ هرگز از `jku`/`x5u`/`jwk` داخل توکن یا URL ارسالی مهاجم.
+- فقط کلیدهای RSA با کاربرد امضا و سازگار با `RS256` پذیرفته شوند؛ `kid` الزامی است و تطبیق `alg`/`kid`/کلید باید صریح باشد.
+- کلیدها با `kid` cache شوند. `kid` ناشناخته باید حداکثر یک refresh کنترل‌شده (با محدودیت نرخ) را trigger کند؛ اگر پس از refresh هم ناشناخته بود، رد شود. خطای شبکه، پاسخ نامعتبر، JWKS خالی یا کلید نامعتبر باید fail-closed باشد؛ fallback به کلید تأییدنشده یا ادامه با cache نامعتبر مجاز نیست.
+- rotation در Keycloak با کلید active و کلیدهای passive انجام می‌شود. کلید قدیمی باید حداقل تا انقضای همهٔ توکن‌های صادرشده با آن (به‌علاوهٔ clock skew مصوب) نگه داشته شود و سپس حذف شود. توکن‌های قدیمی تا `exp` معتبر می‌مانند.
+- برای کلید compromised، سیاست not-before/revocation در Keycloak جایگزین بررسی امضا نیست؛ Core باید کلید را از trust حذف کند و توکن‌های امضاشده با آن را رد کند. اعتبارسنج فعلی not-before سراسری Keycloak را بررسی نمی‌کند؛ این شکاف باید با عمر کوتاه توکن و/یا تصمیم صریح مالک پوشش داده شود.
+
+**ج) کلاینت‌ها و audience موردنظر**
+
+- `corebanking-web` کلاینت sign-in مرورگر است و باید مقدار `azp` توکن باشد. `corebanking-api` resource/audience است و باید در `aud` حضور داشته باشد.
+- audience با audience mapper در Keycloak اضافه می‌شود: روی کلاینت `corebanking-web` (یا client scope متصل به آن) یک mapper از نوع audience با custom audience `corebanking-api` تعریف شود. `azp` همچنان `corebanking-web` می‌ماند.
+- اعتبارسنج باید هم‌زمان `aud` شامل `corebanking-api` و `azp` دقیقاً `corebanking-web` را بخواهد. وجود `resource_access` یا نقش‌ها جایگزین `aud` نیست. audienceهای اضافی نباید این شرط را سست کنند.
+- محل دقیق mapper، نوع کلاینت (public/confidential)، flowها و دامنهٔ audience باید در realm واقعی تأیید شوند.
+
+**د) بررسی claimها و تفکیک payload `typ` از JOSE header `typ`**
+
+- `iss` دقیق؛ `aud` شامل audience موردنظر؛ `azp` دقیق؛ `sub` غیرblank؛ `exp` الزامی و `now < exp`؛ `nbf` و `iat` در صورت وجود عددی و در محدوده؛ تاریخ رشته‌ای پذیرفته نشود.
+- نشانگر access token در Keycloak claim **payload** با نام `typ` و مقدار `Bearer` است؛ ID token مقدار `typ=ID` دارد. JOSE header `typ` یک فیلد جداگانه است که مقدارش را signer تعیین می‌کند و نشانگر access token نیست.
+- **وضعیت اصلاح‌شده:** اعتبارسنج دیگر JOSE header `typ` را شرط نمی‌کند و پس از تأیید امضا فقط payload `typ` را بررسی می‌کند. payload `typ` باید دقیقاً و case-sensitive برابر `Bearer` باشد؛ `ID`، غایب، غیررشته، `bearer` (سوئیچ deprecated lower-case در Keycloak باید خاموش بماند) و هر مقدار دیگر رد می‌شود. آزمون‌های آفلاین header `typ=JWT`، header بدون `typ`، payload `typ=ID` همراه header `typ=Bearer`، و حالت‌هایی که `Bearer` فقط در header است را پوشش می‌دهند.
+- clock skew فعلی صفر است و مقایسه‌ها با UTC انجام می‌شوند. مالک باید مقدار skew محدود (مثلاً ۳۰ تا ۶۰ ثانیه) و رفتار مرزهای `exp`/`nbf`/`iat` را تصویب کند؛ اعمال skew نباید توکن منقضی را بی‌نهایت معتبر کند. همگام‌سازی NTP و مبنای ساعت سرور الزامی است.
+- `alg` باید دقیقاً `RS256` و `kid` trusted باشد؛ هیچ کلید یا URL از توکن پذیرفته نشود.
+
+**ه) سیاست «فقط کاربر انسانی» و محدودیت service account / token exchange**
+
+- فقط توکن کاربر انسانی مجاز است. توکن service account (client credentials) و توکن حاصل از token exchange نباید به واریز یا actor resolution راه پیدا کنند.
+- در Keycloak، service account برای کلاینت‌ها قابل فعال‌سازی است و standard token exchange V2 به‌صورت پیش‌فرض پس از شروع سرور فعال است؛ بنابراین محدودیت باید در realm/کلاینت اعمال شود: service account برای `corebanking-web` غیرفعال، permissionهای token exchange بسته، و offline token/impersonation غیرمجاز باشد.
+- اعتبارسنج به‌تنهایی نمی‌تواند «انسانی بودن» را اثبات کند. به‌عنوان defense-in-depth پیشنهاد می‌شود `sub`های با پیشوند `service-account-` و `azp` غیر از `corebanking-web` رد شوند؛ اما چون token exchange می‌تواند `azp` را تغییر دهد، این بررسی جایگزین محدودیت سمت Keycloak نیست. تصمیم نهایی و شواهد رد service-account/token-exchange همچنان لازم است.
+
+**و) چرخهٔ `(iss, sub)` و binding Migration 023**
+
+- کلید هویت پایدار، زوج دقیق `(issuer, subject)` است. اتصال هرگز با email، username، `preferred_username` یا `customer_id` ارسالی در request انجام نشود.
+- تغییر نام کاربر در Keycloak معمولاً `sub` را تغییر نمی‌دهد؛ اما حذف و بازسازی کاربر `sub` جدید می‌سازد و نباید binding قبلی را به ارث ببرد. restore/migration realm یا تغییر issuer نیز می‌تواند زوج را بی‌اعتبار کند و نیازمند تأیید مجدد است.
+- Migration 023 یک ردیف binding به‌ازای هر principal برای تمام عمر آن (حتی پس از revocation) دارد؛ چند principal مستقل می‌توانند به یک customer متصل شوند؛ expiry خودکار یا reactivation خودکار وجود ندارد و identity triple نباید reuse شود.
+- revocation نشست Keycloak با deactivation در Core یکی نیست. طبق مستندات Keycloak، «Sign out all active sessions» توکن‌های access صادرشده را باطل نمی‌کند و آن‌ها تا `exp` معتبر می‌مانند. بنابراین deactivation در Core باید state authoritative جداگانه و fail-closed داشته باشد؛ عمر کوتاه توکن فاصلهٔ revocation را محدود می‌کند. introspection/revocation فعال نیست و در این دامنه پیاده‌سازی نشد.
+- در این مرحله هیچ principal، binding یا customer mapping ساخته یا تأیید نشد.
+
+**ز) عمر توکن و clock skew — تصمیم مالک**
+
+- عمر access token، عمر session/refresh، سیاست offline token و حداکثر فاصلهٔ revocation باید توسط مالک تعیین و در realm واقعی تأیید شوند؛ مقدار پیش‌فرض Keycloak نباید بدون تأیید محیط فرض شود.
+- مقدار clock skew، رفتار مرز `now == exp` (فعلاً رد می‌شود)، تحمل `nbf`/`iat` و الزام NTP باید تصویب شوند.
+- تا تصویب این موارد، هیچ مقدار تولیدی در کد یا پیکربندی اضافه نشده است.
+
+#### 18.6.3 ورودی‌ها و شواهد لازم برای رفع انسداد
+
+1. **محیط:** base URL واقعی realm، نام realm، نسخه/بیلد Keycloak، و زنجیرهٔ TLS/trust مورد استفاده. بدون این‌ها URL و نسخه حدس زده نمی‌شوند.
+2. **Discovery:** خروجی `.well-known/openid-configuration` شامل `issuer`، `jwks_uri` و الگوریتم‌های پشتیبانی‌شده؛ مقایسهٔ آن با مقدار pin‌شده.
+3. **پیکربندی realm/کلاینت:** نوع `corebanking-web`، flow مجاز، غیرفعال بودن service account، بسته بودن token exchange، وجود audience mapper برای `corebanking-api`، عمر access token/session، و خاموش بودن سوئیچ lower-case bearer.
+4. **JWKS و rotation:** نمونهٔ کلیدها با `kid`/`kty`/`alg`/`use`، سیاست active/passive، مدت نگهداری کلید قدیمی و رویهٔ کلید compromised.
+5. **شاهد توکن واقعی:** یک توکن access واقعی فقط در محیط کنترل‌شده و بدون ثبت/ذخیرهٔ خام بررسی شود؛ header (شامل `alg`، `kid` و وجود/مقدار `typ`) و payload (شامل `iss`، `aud`، `azp`، `sub`، `typ`، `exp`، `nbf`، `iat`) ثبت شود. تأیید شود payload `typ=Bearer` است و مشخص شود JOSE header `typ` واقعاً چیست.
+6. **شواهد فقط-انسانی:** رد شدن توکن service account و تلاش token exchange، و نبود offline token/impersonation در flow مجاز.
+7. **تصمیم‌های مالک برای 023:** چه کسی binding را می‌نویسد/لغو می‌کند، شاهد تأیید هویت، رفتار reactivation، و رویهٔ restore/migration realm.
+8. **تصمیم‌های عمر/skew:** مقدار مصوب access token lifespan، clock skew، و سیاست revocation.
+
+تا زمانی که موارد بالا تأمین نشوند، wiring اعتبارسنج به HTTP، actor resolution، `DepositService` یا هر مسیر واریز مجاز نیست و سازگاری توکن واقعی «تأییدنشده» باقی می‌ماند.
 
 ## 19. قواعد نگهداری مستندات
 
