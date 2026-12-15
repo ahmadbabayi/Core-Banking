@@ -3,8 +3,11 @@
 
 #include "feeservice.h"
 
+#include "contracts/actorcontext.h"
+
 #include <QString>
 #include <QtGlobal>
+#include <optional>
 
 class ITransactionUnitOfWorkFactory;
 
@@ -41,7 +44,8 @@ public:
     WithdrawalResult withdraw(qint64 accountId,
                               const QString& amount,
                               const QString& description,
-                              const QString& idempotencyKey);
+                              const QString& idempotencyKey,
+                              const std::optional<AccessControl::ActorContext>& attribution = std::nullopt);
 
 private:
     ITransactionUnitOfWorkFactory& m_unitOfWorkFactory;

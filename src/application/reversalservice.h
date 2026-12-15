@@ -4,6 +4,10 @@
 #include <QString>
 #include <QtGlobal>
 
+#include "contracts/actorcontext.h"
+
+#include <optional>
+
 class ITransactionUnitOfWorkFactory;
 
 struct ReversalResult
@@ -43,7 +47,8 @@ public:
     explicit ReversalService(ITransactionUnitOfWorkFactory& unitOfWorkFactory);
 
     ReversalResult reverse(qint64 originalTransactionId,
-                           const QString& idempotencyKeyInput);
+                           const QString& idempotencyKeyInput,
+                           const std::optional<AccessControl::ActorContext>& attribution = std::nullopt);
 
     // Internal-only core: full reversal of a COMPLETED, fee-less withdrawal.
     // Requires an explicit eligibility confirmation for the SAME withdrawal id
@@ -53,14 +58,16 @@ public:
     ReversalResult reverseWithdrawal(
         qint64 originalTransactionId,
         const QString& idempotencyKeyInput,
-        const WithdrawalReversalAuthorization& authorization);
+        const WithdrawalReversalAuthorization& authorization,
+        const std::optional<AccessControl::ActorContext>& attribution = std::nullopt);
 
 private:
     ReversalResult reverseInternal(
         qint64 originalTransactionId,
         const QString& idempotencyKeyInput,
         bool reversingWithdrawal,
-        const WithdrawalReversalAuthorization& authorization);
+        const WithdrawalReversalAuthorization& authorization,
+        const std::optional<AccessControl::ActorContext>& attribution);
 
     ITransactionUnitOfWorkFactory& m_unitOfWorkFactory;
 };

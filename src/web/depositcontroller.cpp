@@ -14,7 +14,8 @@ DepositController::DepositController(DepositService& service)
 
 HttpResponse DepositController::deposit(
     const QByteArray& body,
-    const std::optional<AccessControl::ActorContext>& actor)
+    const std::optional<AccessControl::ActorContext>& actor,
+    const std::optional<AccessControl::ActorContext>& attribution)
 {
     QJsonParseError parseError;
     const QJsonDocument document =
@@ -107,7 +108,7 @@ HttpResponse DepositController::deposit(
     }
 
     const DepositResult result = service.deposit(
-        accountId, amount, description, idempotencyKey, actor);
+        accountId, amount, description, idempotencyKey, actor, attribution);
 
     if (result.status == DepositResult::Status::Rejected) {
         return {

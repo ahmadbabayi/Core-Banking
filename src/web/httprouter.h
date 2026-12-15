@@ -61,7 +61,8 @@ public:
         const QByteArray& path,
         const QByteArray& query,
         const QByteArray& body,
-        const std::optional<AccessControl::ActorContext>& actor);
+        const std::optional<AccessControl::ActorContext>& actor,
+        const std::optional<AccessControl::ActorContext>& attribution = std::nullopt);
 
 private:
     CustomerController& customerController;

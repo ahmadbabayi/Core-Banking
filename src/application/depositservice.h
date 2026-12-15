@@ -39,7 +39,8 @@ public:
                           const QString& amount,
                           const QString& description,
                           const QString& idempotencyKey,
-                          const std::optional<AccessControl::ActorContext>& actor);
+                          const std::optional<AccessControl::ActorContext>& actor,
+                          const std::optional<AccessControl::ActorContext>& attribution = std::nullopt);
 
 private:
     ITransactionUnitOfWorkFactory& m_unitOfWorkFactory;

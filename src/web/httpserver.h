@@ -13,10 +13,12 @@ class IActorContextResolver;
 class HttpServer : public QTcpServer
 {
 public:
-    // actorContextResolver is the opt-in development identity mode for
-    // POST /api/v1/deposits. A null resolver keeps the mode OFF and preserves
-    // the legacy deposit path. Only pass a resolver for direct local
-    // development; never for proxied or shared traffic.
+    // actorContextResolver is the opt-in development attribution mode for the
+    // financial transaction creation routes (deposit, withdrawal, transfer and
+    // reversal). A null resolver keeps the mode OFF and preserves the legacy
+    // paths. Only pass a resolver for direct local development; never for
+    // proxied or shared traffic. The resolved actor is recorded as attribution
+    // only; it does not authenticate or authorize the request.
     explicit HttpServer(
         HttpRouter& router,
         HttpBoundary::IActorContextResolver* actorContextResolver = nullptr,

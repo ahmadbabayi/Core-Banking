@@ -124,15 +124,22 @@ DepositResult DepositService::deposit(qint64 accountId,
                                       const QString& amountInput,
                                       const QString& descriptionInput,
                                       const QString& idempotencyKeyInput,
-                                      const std::optional<AccessControl::ActorContext>& actor)
+                                      const std::optional<AccessControl::ActorContext>& actor,
+                                      const std::optional<AccessControl::ActorContext>& attribution)
 {
     const bool attributed = actor.has_value();
+    const std::optional<AccessControl::ActorContext>& attributionActor =
+        actor.has_value() ? actor : attribution;
 
-    // A populated ActorContext is not authorization. The actor-bearing path
-    // requires an explicit Allowed decision before any idempotency lookup or
-    // financial work. A missing dependency or any non-Allowed decision fails
-    // closed and never falls back to the legacy path. The legacy path (no
-    // context) is unchanged and is not an authorization rule.
+    // A populated ActorContext is not authorization. The authorization-bearing
+    // actor path (actor) keeps its fail-closed contract: it requires an
+    // explicit Allowed decision before any idempotency lookup or financial
+    // work, and a missing dependency or any non-Allowed decision fails closed.
+    //
+    // The attribution-only path (attribution) is deliberately separate. It is
+    // recorded as attribution and never authorizes the operation, so it does
+    // not consult the decider and never changes the outcome of the financial
+    // work. It also never falls back to a synthetic identity.
     if (attributed)
     {
         if (m_authorizationDecider == nullptr)
@@ -261,10 +268,13 @@ DepositResult DepositService::deposit(qint64 accountId,
     }
 
     if (existing.status == ExistingTransactionResult::Status::Completed) {
-        // Conservative replay rule: an actor-bearing replay must resolve to the
-        // same stored PrincipalRef (fully compared, not a bare id). A different
-        // or absent stored actor is rejected rather than returning a result
-        // attributed to someone else. The legacy nullopt path is unchanged.
+        // Conservative replay rule: an authorization-bearing replay must
+        // resolve to the same stored PrincipalRef (fully compared, not a bare
+        // id). A different or absent stored actor is rejected rather than
+        // returning a result attributed to someone else. The legacy nullopt
+        // path is unchanged. Attribution-only replays are not authorization
+        // and keep the legacy idempotency behavior, so they are not checked
+        // here.
         if (attributed &&
             !(existing.actor.has_value() &&
               samePrincipal(*existing.actor, actor->actor())))
@@ -380,7 +390,7 @@ DepositResult DepositService::deposit(qint64 accountId,
         idempotencyKey,
         fingerprint,
         &transactionError,
-        actor);
+        attributionActor);
 
     if (transactionId <= 0)
         return rollbackFailure(

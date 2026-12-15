@@ -124,7 +124,8 @@ WithdrawalResult WithdrawalService::withdraw(
     qint64 accountId,
     const QString& amountInput,
     const QString& descriptionInput,
-    const QString& idempotencyKeyInput)
+    const QString& idempotencyKeyInput,
+    const std::optional<AccessControl::ActorContext>& attribution)
 {
     if (!m_unitOfWorkFactory.isConnectionAvailable())
         return failed(QStringLiteral("DATABASE_UNAVAILABLE"),
@@ -334,7 +335,8 @@ WithdrawalResult WithdrawalService::withdraw(
         description,
         idempotencyKey,
         fingerprint,
-        &transactionError);
+        &transactionError,
+        attribution);
 
     if (transactionId <= 0)
         return rollbackFailure(

@@ -129,26 +129,30 @@ ReversalService::ReversalService(
 
 ReversalResult ReversalService::reverse(
     qint64 originalTransactionId,
-    const QString& idempotencyKeyInput)
+    const QString& idempotencyKeyInput,
+    const std::optional<AccessControl::ActorContext>& attribution)
 {
     return reverseInternal(originalTransactionId, idempotencyKeyInput,
-                           false, WithdrawalReversalAuthorization{});
+                           false, WithdrawalReversalAuthorization{},
+                           attribution);
 }
 
 ReversalResult ReversalService::reverseWithdrawal(
     qint64 originalTransactionId,
     const QString& idempotencyKeyInput,
-    const WithdrawalReversalAuthorization& authorization)
+    const WithdrawalReversalAuthorization& authorization,
+    const std::optional<AccessControl::ActorContext>& attribution)
 {
     return reverseInternal(originalTransactionId, idempotencyKeyInput,
-                           true, authorization);
+                           true, authorization, attribution);
 }
 
 ReversalResult ReversalService::reverseInternal(
     qint64 originalTransactionId,
     const QString& idempotencyKeyInput,
     bool reversingWithdrawal,
-    const WithdrawalReversalAuthorization& authorization)
+    const WithdrawalReversalAuthorization& authorization,
+    const std::optional<AccessControl::ActorContext>& attribution)
 {
     if (!m_unitOfWorkFactory.isConnectionAvailable())
         return failed(QStringLiteral("DATABASE_UNAVAILABLE"),
@@ -635,8 +639,11 @@ ReversalResult ReversalService::reverseInternal(
 
         OperationError createError;
         const qint64 createdId =
-            transactionRepository.createInitiated(
-                reversalTransaction, &createError);
+            attribution.has_value()
+                ? transactionRepository.createInitiatedWithActor(
+                      reversalTransaction, *attribution, &createError)
+                : transactionRepository.createInitiated(
+                      reversalTransaction, &createError);
 
         if (createdId <= 0)
             return rollbackFailure(

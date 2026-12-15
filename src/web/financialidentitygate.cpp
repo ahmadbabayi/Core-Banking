@@ -1,16 +1,16 @@
-#include "depositidentitygate.h"
+#include "financialidentitygate.h"
 
 #include "apiresponse.h"
 
 namespace HttpBoundary {
 
-DepositIdentityDecision resolveDepositIdentity(
+FinancialIdentityDecision resolveFinancialIdentity(
     IActorContextResolver* resolver,
     const RequestIdentityFacts& facts)
 {
-    DepositIdentityDecision decision;
+    FinancialIdentityDecision decision;
 
-    // Mode OFF: preserve the legacy deposit behavior and produce no actor.
+    // Mode OFF: preserve the legacy transaction behavior and produce no actor.
     if (resolver == nullptr)
         return decision;
 
@@ -23,7 +23,7 @@ DepositIdentityDecision resolveDepositIdentity(
             "401 Unauthorized",
             ApiResponse::error(
                 "IDENTITY_REQUIRED",
-                "A verified actor is required for this deposit")
+                "A verified actor is required for this transaction")
         };
         return decision;
     }

@@ -294,7 +294,8 @@ TransferResult TransferService::transfer(
     qint64 destinationAccountId,
     const QString& amountInput,
     const QString& descriptionInput,
-    const QString& idempotencyKeyInput)
+    const QString& idempotencyKeyInput,
+    const std::optional<AccessControl::ActorContext>& attribution)
 {
     if (!m_database.isValid() || !m_database.isOpen())
         return failed(QStringLiteral("DATABASE_UNAVAILABLE"),
@@ -509,30 +510,40 @@ TransferResult TransferService::transfer(
     qint64 transactionId = 0;
 
     {
-        QSqlQuery insert(db);
-        insert.prepare(
-            "INSERT INTO transaction ("
-            " transaction_number, transaction_type, status, channel, amount, "
-            " currency_id, description, idempotency_key, request_fingerprint) "
-            "VALUES (:number, 'TRANSFER', 'INITIATED', 'API', :amount, "
-            " :currency_id, :description, :key, :fingerprint) "
-            "RETURNING id");
+        const Transaction transferTransaction(
+            0,
+            transactionNumber,
+            Transaction::Type::TRANSFER,
+            Transaction::Status::INITIATED,
+            Transaction::Channel::API,
+            amount,
+            sourceCurrencyId,
+            0,
+            QDateTime(),
+            QDateTime(),
+            description,
+            QString(),
+            idempotencyKey,
+            fingerprint,
+            QString(),
+            QString(),
+            QDateTime(),
+            QDateTime());
 
-        insert.bindValue(":number", transactionNumber);
-        insert.bindValue(":amount", amount);
-        insert.bindValue(":currency_id", sourceCurrencyId);
-        insert.bindValue(
-            ":description",
-            description.isEmpty() ? QVariant() : QVariant(description));
-        insert.bindValue(":key", idempotencyKey);
-        insert.bindValue(":fingerprint", fingerprint);
+        OperationError createError;
+        transactionId =
+            attribution.has_value()
+                ? unitOfWork.transactions().createInitiatedWithActor(
+                      transferTransaction, *attribution, &createError)
+                : unitOfWork.transactions().createInitiated(
+                      transferTransaction, &createError);
 
-        if (!insert.exec() || !insert.next())
+        if (transactionId <= 0)
             return rollbackFailure(
                 QStringLiteral("TRANSACTION_CREATE_FAILED"),
-                QStringLiteral("Transaction could not be created"));
-
-        transactionId = insert.value(0).toLongLong();
+                createError.message.isEmpty()
+                    ? QStringLiteral("Transaction could not be created")
+                    : createError.message);
     }
 
     QString dbError;

@@ -93,7 +93,8 @@ HttpResponse HttpRouter::route(
     const QByteArray& path,
     const QByteArray& query,
     const QByteArray& body,
-    const std::optional<AccessControl::ActorContext>& actor)
+    const std::optional<AccessControl::ActorContext>& actor,
+    const std::optional<AccessControl::ActorContext>& attribution)
 {
     const auto badRequest = [](const QString& code,
                                const QString& message) -> HttpResponse {
@@ -138,7 +139,7 @@ HttpResponse HttpRouter::route(
             };
         }
 
-        return transferController->transfer(body);
+        return transferController->transfer(body, attribution);
     }
 
     // Deposits
@@ -152,7 +153,7 @@ HttpResponse HttpRouter::route(
             };
         }
 
-        return depositController->deposit(body, actor);
+        return depositController->deposit(body, actor, attribution);
     }
 
     // Withdrawals
@@ -166,7 +167,7 @@ HttpResponse HttpRouter::route(
             };
         }
 
-        return withdrawalController->withdraw(body);
+        return withdrawalController->withdraw(body, attribution);
     }
 
     // Holds
@@ -291,7 +292,7 @@ HttpResponse HttpRouter::route(
                 };
             }
 
-            return reversalController->reverse(id, body);
+            return reversalController->reverse(id, body, attribution);
         }
     }
 

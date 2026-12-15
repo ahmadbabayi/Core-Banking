@@ -12,7 +12,9 @@ TransferController::TransferController(TransferService& service)
 {
 }
 
-HttpResponse TransferController::transfer(const QByteArray& body)
+HttpResponse TransferController::transfer(
+    const QByteArray& body,
+    const std::optional<AccessControl::ActorContext>& attribution)
 {
     QJsonParseError parseError;
     const QJsonDocument document =
@@ -119,7 +121,8 @@ HttpResponse TransferController::transfer(const QByteArray& body)
         destinationAccountId,
         amount,
         description,
-        idempotencyKey);
+        idempotencyKey,
+        attribution);
 
     if (result.status == TransferResult::Status::Rejected) {
         return {

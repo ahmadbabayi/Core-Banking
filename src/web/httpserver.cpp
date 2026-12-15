@@ -3,7 +3,7 @@
 #include "httprouter.h"
 #include "apiresponse.h"
 #include "actorcontextresolver.h"
-#include "depositidentitygate.h"
+#include "financialidentitygate.h"
 
 #include "../application/contracts/actorcontext.h"
 
@@ -86,6 +86,26 @@ void sendHttpResponse(
         },
         Qt::UniqueConnection
     );
+}
+
+// Routes that create a financial transaction. Only these routes receive the
+// opt-in development attribution actor; read-only and non-financial routes are
+// untouched.
+bool isFinancialTransactionCreationRoute(
+    const QByteArray& method,
+    const QByteArray& path)
+{
+    if (method != "POST")
+        return false;
+
+    if (path == "/api/v1/deposits" ||
+        path == "/api/v1/withdrawals" ||
+        path == "/api/v1/transfers")
+        return true;
+
+    const QByteArray reversalPrefix = "/api/v1/transactions/";
+    return path.startsWith(reversalPrefix) &&
+           path.endsWith("/reversals");
 }
 
 }
@@ -307,9 +327,10 @@ void HttpServer::incomingConnection(
                 );
 
             /*
-             * Opt-in development identity mode for POST /api/v1/deposits
-             * only. The mode is OFF when no resolver is configured: the
-             * legacy path is preserved and the deposit carries no actor.
+             * Opt-in development attribution mode for the financial
+             * transaction creation routes only. The mode is OFF when no
+             * resolver is configured: the legacy path is preserved and the
+             * transaction carries no actor.
              *
              * When a resolver is configured, the accepted socket peer and
              * Authorization-header presence are the only facts supplied. An
@@ -319,12 +340,15 @@ void HttpServer::incomingConnection(
              * A local proxy can still appear as loopback, so this mode is for
              * direct local development only and must not be enabled for
              * proxied traffic.
+             *
+             * The resolved actor is attribution only: it is persisted with the
+             * new transaction but is never treated as an authenticated
+             * principal or used to authorize the operation.
              */
-            std::optional<AccessControl::ActorContext> actor;
+            std::optional<AccessControl::ActorContext> attribution;
 
             if (actorContextResolver != nullptr &&
-                method == "POST" &&
-                path == "/api/v1/deposits")
+                isFinancialTransactionCreationRoute(method, path))
             {
                 HttpBoundary::RequestIdentityFacts facts;
                 facts.peerAddress = socket->peerAddress();
@@ -335,8 +359,8 @@ void HttpServer::incomingConnection(
                         ? std::optional<QByteArray>(QByteArray())
                         : std::nullopt;
 
-                const HttpBoundary::DepositIdentityDecision decision =
-                    HttpBoundary::resolveDepositIdentity(
+                const HttpBoundary::FinancialIdentityDecision decision =
+                    HttpBoundary::resolveFinancialIdentity(
                         actorContextResolver, facts);
 
                 if (decision.rejected)
@@ -350,11 +374,13 @@ void HttpServer::incomingConnection(
                     return;
                 }
 
-                actor = decision.actor;
+                attribution = decision.actor;
             }
 
             /*
-             * Delegate routing to HttpRouter.
+             * Delegate routing to HttpRouter. The authorization actor is not
+             * supplied by this development boundary; only the attribution
+             * actor is.
              */
             const HttpResponse response =
                 router.route(
@@ -362,7 +388,8 @@ void HttpServer::incomingConnection(
                     path,
                     query,
                     body,
-                    actor
+                    std::nullopt,
+                    attribution
                 );
 
             sendHttpResponse(

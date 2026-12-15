@@ -3,6 +3,8 @@
 #include <QDebug>
 #include <QSqlDatabase>
 
+#include <memory>
+
 #include "infrastructure/database.h"
 #include "infrastructure/unitofwork.h"
 #include "infrastructure/repository/customerrepository.h"
@@ -69,6 +71,7 @@
 #include "web/trialbalancecontroller.h"
 #include "web/httprouter.h"
 #include "web/httpserver.h"
+#include "web/testactorcontextresolver.h"
 
 int main(int argc, char *argv[])
 {
@@ -223,13 +226,23 @@ int main(int argc, char *argv[])
 
     // HTTP server.
     //
-    // Development test identity mode for POST /api/v1/deposits is OFF: no
-    // resolver is supplied, so the legacy deposit path is preserved. To opt in
-    // for direct local development only, construct a
-    // HttpBoundary::TestActorContextResolver(true) (see
-    // web/testactorcontextresolver.h) and pass it as the second argument.
+    // Development-only transaction attribution is OFF by default. When enabled,
+    // the fixed corebanking-development / PERSON / test actor is resolved for
+    // direct loopback requests that carry no Authorization header and is
+    // persisted with newly created deposit, withdrawal, transfer and reversal
+    // transactions. It is attribution only: it does not authenticate or
+    // authorize the request and never bypasses an existing authorization rule.
     // Never enable it for proxied or shared traffic.
-    HttpServer server(router);
+    constexpr bool kEnableDevelopmentTestActorAttribution = false;
+
+    std::unique_ptr<HttpBoundary::TestActorContextResolver>
+        developmentActorResolver;
+
+    if (kEnableDevelopmentTestActorAttribution)
+        developmentActorResolver =
+            std::make_unique<HttpBoundary::TestActorContextResolver>(true);
+
+    HttpServer server(router, developmentActorResolver.get());
     const quint16 port = 8080;
     if (!server.listen(QHostAddress::Any, port)) {
         qDebug() << "HTTP server failed to start:" << server.errorString();

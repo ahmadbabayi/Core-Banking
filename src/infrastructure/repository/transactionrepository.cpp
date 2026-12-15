@@ -631,7 +631,7 @@ qint64 TransactionRepository::insertTransaction(
 
     QString columns =
         QStringLiteral(
-            "INSERT INTO transaction ("
+            "INSERT INTO \"transaction\" ("
             "    transaction_number, "
             "    transaction_type, "
             "    status, "

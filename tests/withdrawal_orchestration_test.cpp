@@ -169,6 +169,17 @@ public:
         return 42;
     }
 
+    qint64 createInitiatedWithActor(
+        const Transaction& transaction,
+        const AccessControl::ActorContext& actor,
+        OperationError*) override
+    {
+        lastCreatedAmount = transaction.getAmount();
+        lastActor = actor.actor();
+        log.add(QStringLiteral("transactions.createInitiatedWithActor"));
+        return 42;
+    }
+
     bool appendDestinationEntry(
         qint64,
         qint64,
@@ -257,6 +268,7 @@ public:
     QString lastFeeAmount;
     qint64 lastFeeCurrencyId = 0;
     qint64 lastFeeLedgerAccountId = 0;
+    std::optional<AccessControl::PrincipalRef> lastActor;
     CallLog& log;
 };
 
@@ -1858,6 +1870,80 @@ void testFeeReplayWithInvalidConfigurationUsesStoredResult()
 
 } // namespace
 
+AccessControl::ActorContext makeActor(
+    const QString& id = QStringLiteral("test"))
+{
+    return {
+        AccessControl::PrincipalRef{
+            QStringLiteral("corebanking-development"),
+            AccessControl::PrincipalKind::Person,
+            id},
+        std::nullopt,
+        QStringLiteral("corr-withdrawal")};
+}
+
+void testWithdrawalWithAttributionPersistsActor()
+{
+    FakeUnitOfWorkFactory factory;
+    WithdrawalService service(factory, QStringLiteral("10100101"));
+
+    const WithdrawalResult result = service.withdraw(
+        10, QStringLiteral("1.25"), QStringLiteral("test"),
+        QStringLiteral("key-attribution-1"), makeActor());
+
+    check(result.status == WithdrawalResult::Status::Completed,
+          "attributed withdrawal completes");
+    check(factory.log.calls.contains(
+              QStringLiteral("transactions.createInitiatedWithActor")),
+          "attributed withdrawal uses the actor-bearing insert");
+    check(!factory.log.calls.contains(
+              QStringLiteral("transactions.createInitiated")),
+          "attributed withdrawal does not use the legacy insert");
+    check(factory.transactions.lastActor.has_value() &&
+              factory.transactions.lastActor->id == QStringLiteral("test"),
+          "attributed withdrawal persists the resolved actor");
+}
+
+void testWithdrawalWithoutAttributionUsesLegacyInsert()
+{
+    FakeUnitOfWorkFactory factory;
+    WithdrawalService service(factory, QStringLiteral("10100101"));
+
+    const WithdrawalResult result = service.withdraw(
+        10, QStringLiteral("1.25"), QStringLiteral("test"),
+        QStringLiteral("key-legacy-1"));
+
+    check(result.status == WithdrawalResult::Status::Completed,
+          "legacy withdrawal completes");
+    check(factory.log.calls.contains(
+              QStringLiteral("transactions.createInitiated")),
+          "legacy withdrawal uses the legacy insert");
+    check(!factory.log.calls.contains(
+              QStringLiteral("transactions.createInitiatedWithActor")),
+          "legacy withdrawal does not write actor columns");
+    check(!factory.transactions.lastActor.has_value(),
+          "legacy withdrawal persists no actor");
+}
+
+void testWithdrawalAttributionIsNotReadFromRequestBody()
+{
+    FakeUnitOfWorkFactory factory;
+    WithdrawalService service(factory, QStringLiteral("10100101"));
+    WithdrawalController controller(service);
+
+    const HttpResponse response = controller.withdraw(
+        QByteArrayLiteral("{\"accountId\":10,\"amount\":\"1.25\","
+                          "\"description\":\"test\",\"idempotencyKey\":\"key-body-actor\","
+                          "\"actor\":\"attacker\",\"actorId\":\"attacker\"}"),
+        makeActor());
+
+    check(response.status == QByteArrayLiteral("201 Created"),
+          "withdrawal with body actor fields completes");
+    check(factory.transactions.lastActor.has_value() &&
+              factory.transactions.lastActor->id == QStringLiteral("test"),
+          "withdrawal uses the server-resolved actor, not request body fields");
+}
+
 int main()
 {
     testSuccessfulWithdrawalOrder();
@@ -1885,6 +1971,9 @@ int main()
     testFeePostingFailureRollsBackAfterFinancialWrites();
     testFeeFundsCheckReceivesLockedSnapshotAndOverdraftStaysCached();
     testFeeReplayWithInvalidConfigurationUsesStoredResult();
+    testWithdrawalWithAttributionPersistsActor();
+    testWithdrawalWithoutAttributionUsesLegacyInsert();
+    testWithdrawalAttributionIsNotReadFromRequestBody();
 
     if (failures == 0)
     {

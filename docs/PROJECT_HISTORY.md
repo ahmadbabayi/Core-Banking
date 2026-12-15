@@ -4273,6 +4273,76 @@ ctest --test-dir /tmp/opencode/cb-offline-build-token --output-on-failure
 - JWKS fetching، rotation، wiring HTTP/actor resolution/`DepositService` و acceptance واریز انجام نشدند.
 - وضعیت actor/audit واریز بدون تغییر و همچنان **Implemented; not verified through the API against the main database** است.
 
+### 18.67 ثبت توسعه‌ای عامل `test` روی همهٔ تراکنش‌های مالی جدید — 2026-12-15
+
+#### محدوده
+
+- ثبت attribution عامل ثابت سمت‌سرور `corebanking-development / PERSON / test` روی همهٔ تراکنش‌های مالیِ تازه‌ساخته‌شده: واریز، برداشت، انتقال و برگشت.
+- فقط توسعه‌ای و OFF پیش‌فرض؛ بدون درخواست HTTP، بدون نوشتن/خواندن دیتابیس، بدون Migration، بدون Keycloak/JWKS، بدون principal/binding، بدون تغییر legacy deposit و بدون PATCH Province.
+- عامل فقط attribution است: هیچ مجوز/مالکیت/binding نمی‌گیرد و هیچ قاعدهٔ مجوز دور زده نمی‌شود.
+
+#### فایل‌های تغییرکرده
+
+- `src/web/financialidentitygate.h/.cpp` — جایگزین `depositidentitygate`؛ `resolveFinancialIdentity` با حالت OFF (resolver تهی) و رد `401 IDENTITY_REQUIRED` هنگام نبود هویت قابل‌اعتماد.
+- `src/web/httpserver.h/.cpp` — resolver اختیاری برای همهٔ مسیرهای ایجاد تراکنش؛ `isFinancialTransactionCreationRoute`؛ ارسال `std::nullopt` به‌عنوان actor مجوزدهی و attribution جداگانه.
+- `src/web/httprouter.h/.cpp` و کنترلرهای deposit/withdrawal/transfer/reversal — پارامتر `attribution` جدا از `actor`.
+- `src/application/depositservice.h/.cpp` — مسیر `actor` با قرارداد fail-closed قبلی؛ مسیر attribution بدون مشورت با decider و بدون تغییر نتیجهٔ عملیات؛ replay فقط در مسیر authorization قاعدهٔ تطابق عامل را دارد.
+- `src/application/transactionservice.h/.cpp` — `createProcessing` عامل را با `createInitiatedWithActor` می‌نویسد.
+- `src/application/withdrawalservice.h/.cpp` — پاس دادن attribution به `createProcessing`.
+- `src/application/transferservice.h/.cpp` — جایگزینی INSERT خام با `ITransactionRepository::createInitiated` / `createInitiatedWithActor` از UnitOfWork.
+- `src/application/reversalservice.h/.cpp` — پاس دادن attribution به `createInitiatedWithActor`.
+- `src/infrastructure/repository/transactionrepository.cpp` — نقل‌قول نام جدول `"transaction"` برای سازگاری با SQLite در آزمون آفلاین (معادل PostgreSQL).
+- `src/main.cpp` — سوئیچ `kEnableDevelopmentTestActorAttribution = false` و ساخت resolver فقط در حالت فعال.
+- `tests/deposit_orchestration_test.cpp`، `tests/withdrawal_orchestration_test.cpp`، `tests/reversal_withdrawal_orchestration_test.cpp`، `tests/transfer_actor_attribution_test.cpp` — آزمون‌های attribution.
+- `CMakeLists.txt` — targetهای `transfer_actor_attribution_test`، `withdrawal_orchestration_test` و `reversal_withdrawal_orchestration_test` زیر `COREBANKING_OFFLINE_TESTS`.
+- `docs/PROJECT_CONTEXT.md` و `docs/PROJECT_HISTORY.md` — ثبت این مرحله.
+
+#### رفتار
+
+- **حالت OFF (پیش‌فرض):** resolver تهی است؛ هیچ actor ساخته نمی‌شود و همهٔ مسیرها دقیقاً legacy می‌مانند.
+- **حالت فعال:** فقط برای peer loopback و در نبود هدر `Authorization`، عامل `test` resolve می‌شود؛ هویت غیرقابل‌resolve پیش از Router با `401 IDENTITY_REQUIRED` رد می‌شود.
+- **واریز:** `createInitiatedWithActor` سه ستون عامل را در همان INSERT می‌نویسد؛ مسیر `actor` مجوزدهی همچنان به decider و تصمیم `Allowed` نیاز دارد، ولی attribution بدون decider هم ذخیره می‌شود.
+- **برداشت/برگشت:** `createInitiatedWithActor` استفاده می‌شود؛ مسیر بدون attribution همان `createInitiated` legacy است.
+- **انتقال:** INSERT خام حذف و به `ITransactionRepository` منتقل شد؛ attribution با همان مسیر actor-bearing ذخیره می‌شود.
+- **بازکردن حساب:** هیچ تراکنش مالی نمی‌سازد؛ صریحاً بدون attribution می‌ماند.
+- **عدم override:** عامل هرگز از هدر/بدنه/query خوانده نمی‌شود؛ فیلدهای `actor`/`actorId` در بدنه نادیده گرفته می‌شوند.
+- **Replay:** فقط مسیر authorization قاعدهٔ تطابق کامل `PrincipalRef` را دارد؛ attribution رفتار idempotency قدیمی را حفظ می‌کند.
+
+#### دستورها و نتایج
+
+```bash
+cmake --build /home/it4850/Projects/build-CoreBanking-Desktop-Debug -j2
+# [100%] Built target CoreBanking — exit 0
+
+cmake --build /tmp/opencode/cb-offline-build-token -j2
+# [100%] Built target reversal_withdrawal_orchestration_test — exit 0
+
+ctest --test-dir /tmp/opencode/cb-offline-build-token --output-on-failure
+# 100% tests passed, 0 tests failed out of 8 — exit 0
+# deposit_orchestration_test، statement_http_500_test،
+# test_actor_context_resolver_test، account_ownership_facts_test،
+# access_token_validator_test، transfer_actor_attribution_test،
+# withdrawal_orchestration_test، reversal_withdrawal_orchestration_test
+
+git diff --check
+# exit 0
+```
+
+#### پوشش آزمون جدید
+
+- واریز: attribution با decider Allowed، بدون decider و با decider Denied همگی عامل را ذخیره می‌کنند؛ replay نتیجهٔ ذخیره‌شده را بدون تراکنش جدید برمی‌گرداند؛ فیلدهای actor در بدنه نادیده گرفته می‌شوند.
+- برداشت: attribution از `createInitiatedWithActor` استفاده می‌کند و عامل `test` را ذخیره می‌کند؛ مسیر بدون attribution از `createInitiated` legacy استفاده می‌کند؛ فیلدهای actor در بدنه نادیده گرفته می‌شوند.
+- برگشت: attribution از `createInitiatedWithActor` استفاده می‌کند؛ مسیر بدون attribution legacy است.
+- انتقال: آزمون آفلاین SQLite ثابت می‌کند `createInitiatedWithActor` سه ستون عامل را در همان INSERT می‌نویسد و `createInitiated` همهٔ ستون‌های عامل را NULL می‌گذارد.
+- gate: حالت OFF مسیر legacy را حفظ می‌کند؛ peer غیر-loopback و هدر `Authorization` حاضر رد می‌شوند؛ loopback عامل `test` را resolve می‌کند.
+
+#### تأییدنشده / محدودیت‌ها
+
+- هیچ درخواست HTTP یا نوشتن/خواندن دیتابیس انجام نشد؛ ذخیرهٔ واقعی ستون‌های عامل، اتمیک‌بودن و رفتار PostgreSQL تأییدنشده‌اند.
+- `TransferService` در آزمون آفلاین قابل ساخت نیست (SQL مخصوص PostgreSQL)؛ فقط مسیر repository با SQLite آزموده شد، نه flow کامل انتقال.
+- حالت attribution روی هیچ سیستم در حال اجرا فعال نشده و OFF پیش‌فرض است.
+- وضعیت actor/audit واریز همچنان **Implemented; not verified through the API against the main database** است.
+
 ## 19. قاعده پایانی تاریخچه
 
 History شاهد اتفاقات گذشته است. برای هر نتیجه، محیط و محدوده آزمون مشخص شود. اگر کاربر وضعیت جدیدی از تست تأیید کرد، وضعیت خلاصه باید به‌روز شود، ولی نباید جزئیات نامشخص مانند نام دیتابیس، پاسخ HTTP یا خروجی SQL حدس زده شود.

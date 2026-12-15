@@ -16,7 +16,8 @@ public:
 
     HttpResponse deposit(
         const QByteArray& body,
-        const std::optional<AccessControl::ActorContext>& actor);
+        const std::optional<AccessControl::ActorContext>& actor,
+        const std::optional<AccessControl::ActorContext>& attribution = std::nullopt);
 
 private:
     DepositService& service;

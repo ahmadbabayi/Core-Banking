@@ -300,6 +300,17 @@ public:
         return 42;
     }
 
+    qint64 createInitiatedWithActor(
+        const Transaction& transaction,
+        const AccessControl::ActorContext& actor,
+        OperationError*) override
+    {
+        log.add(QStringLiteral("transactions.createInitiatedWithActor"));
+        createdTransaction = transaction;
+        lastActor = actor.actor();
+        return 42;
+    }
+
     bool appendDestinationEntry(
         qint64,
         qint64,
@@ -342,6 +353,7 @@ public:
     std::optional<Transaction> original;
     std::optional<Transaction> idempotencyTransaction;
     std::optional<Transaction> createdTransaction;
+    std::optional<AccessControl::PrincipalRef> lastActor;
     bool existingReversalFound = false;
     bool hasFees = false;
     QString sourceAmount;
@@ -1324,6 +1336,67 @@ void testWithdrawalReversalRejectedForOtherIdConfirmation()
 
 } // namespace
 
+AccessControl::ActorContext makeActor(
+    const QString& id = QStringLiteral("test"))
+{
+    return {
+        AccessControl::PrincipalRef{
+            QStringLiteral("corebanking-development"),
+            AccessControl::PrincipalKind::Person,
+            id},
+        std::nullopt,
+        QStringLiteral("corr-reversal")};
+}
+
+void testReversalWithAttributionPersistsActor()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.transactions.original = makeOriginal(
+        55, Transaction::Type::WITHDRAWAL, Transaction::Status::COMPLETED,
+        QStringLiteral("100"));
+    factory.journals.configuredLines = withdrawalJournal(QStringLiteral("100"));
+
+    ReversalService service(factory);
+    const ReversalResult result = service.reverseWithdrawal(
+        55, QStringLiteral("rev-key-attribution"), authorize(55), makeActor());
+
+    check(result.status == ReversalResult::Status::Completed,
+          "attributed reversal completes");
+    check(factory.log.calls.contains(
+              QStringLiteral("transactions.createInitiatedWithActor")),
+          "attributed reversal uses the actor-bearing insert");
+    check(!factory.log.calls.contains(
+              QStringLiteral("transactions.createInitiated")),
+          "attributed reversal does not use the legacy insert");
+    check(factory.transactions.lastActor.has_value() &&
+              factory.transactions.lastActor->id == QStringLiteral("test"),
+          "attributed reversal persists the resolved actor");
+}
+
+void testReversalWithoutAttributionUsesLegacyInsert()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.transactions.original = makeOriginal(
+        55, Transaction::Type::WITHDRAWAL, Transaction::Status::COMPLETED,
+        QStringLiteral("100"));
+    factory.journals.configuredLines = withdrawalJournal(QStringLiteral("100"));
+
+    ReversalService service(factory);
+    const ReversalResult result = service.reverseWithdrawal(
+        55, QStringLiteral("rev-key-legacy"), authorize(55));
+
+    check(result.status == ReversalResult::Status::Completed,
+          "legacy reversal completes");
+    check(factory.log.calls.contains(
+              QStringLiteral("transactions.createInitiated")),
+          "legacy reversal uses the legacy insert");
+    check(!factory.log.calls.contains(
+              QStringLiteral("transactions.createInitiatedWithActor")),
+          "legacy reversal does not write actor columns");
+    check(!factory.transactions.lastActor.has_value(),
+          "legacy reversal persists no actor");
+}
+
 int main()
 {
     testSuccessfulWithdrawalReversal();
@@ -1341,6 +1414,8 @@ int main()
     testHttpReverseCannotReplayWithdrawalReversal();
     testWithdrawalReversalRejectedWithoutConfirmation();
     testWithdrawalReversalRejectedForOtherIdConfirmation();
+    testReversalWithAttributionPersistsActor();
+    testReversalWithoutAttributionUsesLegacyInsert();
 
     if (failures == 0)
     {

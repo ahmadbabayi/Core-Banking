@@ -12,7 +12,9 @@ WithdrawalController::WithdrawalController(WithdrawalService& service)
 {
 }
 
-HttpResponse WithdrawalController::withdraw(const QByteArray& body)
+HttpResponse WithdrawalController::withdraw(
+    const QByteArray& body,
+    const std::optional<AccessControl::ActorContext>& attribution)
 {
     QJsonParseError parseError;
     const QJsonDocument document =
@@ -104,7 +106,7 @@ HttpResponse WithdrawalController::withdraw(const QByteArray& body)
     }
 
     const WithdrawalResult result = service.withdraw(
-        accountId, amount, description, idempotencyKey);
+        accountId, amount, description, idempotencyKey, attribution);
 
     if (result.status == WithdrawalResult::Status::Rejected) {
         return {

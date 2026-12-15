@@ -208,8 +208,8 @@ set(COREBANKING_SOURCES
     src/web/actorcontextresolver.h
     src/web/testactorcontextresolver.h
     src/web/testactorcontextresolver.cpp
-    src/web/depositidentitygate.h
-    src/web/depositidentitygate.cpp
+    src/web/financialidentitygate.h
+    src/web/financialidentitygate.cpp
     src/web/branchcontroller.h
     src/web/branchcontroller.cpp
     src/web/citycontroller.h
@@ -325,4 +325,25 @@ if(COREBANKING_OFFLINE_TESTS)
         PRIVATE CoreBankingOfflineLib)
     add_test(NAME access_token_validator_test
         COMMAND access_token_validator_test)
+
+    add_executable(transfer_actor_attribution_test
+        tests/transfer_actor_attribution_test.cpp)
+    target_link_libraries(transfer_actor_attribution_test
+        PRIVATE CoreBankingOfflineLib)
+    add_test(NAME transfer_actor_attribution_test
+        COMMAND transfer_actor_attribution_test)
+
+    add_executable(withdrawal_orchestration_test
+        tests/withdrawal_orchestration_test.cpp)
+    target_link_libraries(withdrawal_orchestration_test
+        PRIVATE CoreBankingOfflineLib)
+    add_test(NAME withdrawal_orchestration_test
+        COMMAND withdrawal_orchestration_test)
+
+    add_executable(reversal_withdrawal_orchestration_test
+        tests/reversal_withdrawal_orchestration_test.cpp)
+    target_link_libraries(reversal_withdrawal_orchestration_test
+        PRIVATE CoreBankingOfflineLib)
+    add_test(NAME reversal_withdrawal_orchestration_test
+        COMMAND reversal_withdrawal_orchestration_test)
 endif()

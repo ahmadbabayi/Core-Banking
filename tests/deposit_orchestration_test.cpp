@@ -13,7 +13,7 @@
 #include "../src/domain/transaction.h"
 #include "../src/web/actorcontextresolver.h"
 #include "../src/web/depositcontroller.h"
-#include "../src/web/depositidentitygate.h"
+#include "../src/web/financialidentitygate.h"
 #include "../src/web/testactorcontextresolver.h"
 
 #include <QCryptographicHash>
@@ -180,10 +180,11 @@ public:
 
     qint64 createInitiatedWithActor(
         const Transaction&,
-        const AccessControl::ActorContext&,
+        const AccessControl::ActorContext& actor,
         OperationError*) override
     {
         log.add(QStringLiteral("transactions.createInitiatedWithActor"));
+        lastActor = actor.actor();
         return 42;
     }
 
@@ -234,6 +235,7 @@ public:
     QString replayIdempotencyKey = QStringLiteral("key-replay");
     QString replayFingerprint;
     std::optional<AccessControl::PrincipalRef> replayActor;
+    std::optional<AccessControl::PrincipalRef> lastActor;
     CallLog& log;
 };
 
@@ -1236,6 +1238,124 @@ void testMissingAuthorizationDependencyStopsBeforeUnitOfWork()
           "missing authorization dependency stops before a unit of work");
 }
 
+void testAttributionOnlyDepositWritesActorWhenAllowed()
+{
+    FakeUnitOfWorkFactory factory;
+    FakeAuthorizationDecider decider;
+    DepositService service(factory, QStringLiteral("10100101"), &decider);
+
+    const DepositResult result = service.deposit(
+        10, QStringLiteral("1.25"), QStringLiteral("test"),
+        QStringLiteral("key-attribution-allowed"),
+        std::nullopt, makeActor());
+
+    check(result.status == DepositResult::Status::Completed,
+          "attribution-only deposit completes when attribution is allowed");
+    check(factory.log.calls.contains(
+              QStringLiteral("transactions.createInitiatedWithActor")),
+          "allowed attribution uses the actor-bearing insert");
+    check(!factory.log.calls.contains(
+              QStringLiteral("transactions.createInitiated")),
+          "allowed attribution does not use the legacy insert");
+    check(factory.transactions.lastActor.has_value() &&
+              factory.transactions.lastActor->id == QStringLiteral("test"),
+          "allowed attribution persists the resolved actor");
+    check(factory.log.indexOf(QStringLiteral("audits.append")) < 0,
+          "attribution-only deposit appends no authorization audit event");
+}
+
+void testAttributionOnlyDepositPersistsActorWithoutDecider()
+{
+    FakeUnitOfWorkFactory factory;
+    DepositService service(factory, QStringLiteral("10100101"), nullptr);
+
+    const DepositResult result = service.deposit(
+        10, QStringLiteral("1.25"), QStringLiteral("test"),
+        QStringLiteral("key-attribution-no-decider"),
+        std::nullopt, makeActor());
+
+    check(result.status == DepositResult::Status::Completed,
+          "attribution-only deposit without a decider still completes");
+    check(factory.log.calls.contains(
+              QStringLiteral("transactions.createInitiatedWithActor")),
+          "attribution-only deposit without a decider writes the actor columns");
+    check(!factory.log.calls.contains(
+              QStringLiteral("transactions.createInitiated")),
+          "attribution-only deposit without a decider does not use the legacy insert");
+    check(factory.transactions.lastActor.has_value() &&
+              factory.transactions.lastActor->id == QStringLiteral("test"),
+          "attribution-only deposit without a decider persists the resolved actor");
+}
+
+void testAttributionOnlyDepositIgnoresDeniedDecider()
+{
+    FakeUnitOfWorkFactory factory;
+    FakeAuthorizationDecider decider;
+    decider.decision = AccessControl::AuthorizationDecision::Denied;
+    DepositService service(factory, QStringLiteral("10100101"), &decider);
+
+    const DepositResult result = service.deposit(
+        10, QStringLiteral("1.25"), QStringLiteral("test"),
+        QStringLiteral("key-attribution-denied"),
+        std::nullopt, makeActor());
+
+    check(result.status == DepositResult::Status::Completed,
+          "attribution-only deposit is not blocked by a denied decider");
+    check(factory.log.calls.contains(
+              QStringLiteral("transactions.createInitiatedWithActor")),
+          "attribution-only deposit writes the actor even when the decider denies");
+    check(factory.transactions.lastActor.has_value() &&
+              factory.transactions.lastActor->id == QStringLiteral("test"),
+          "attribution-only deposit persists the resolved actor regardless of the decider");
+}
+
+void testAttributionOnlyDepositReplayPreservesStoredResult()
+{
+    FakeUnitOfWorkFactory factory;
+    factory.transactions.lookupMode =
+        FakeTransactionRepository::LookupMode::Completed;
+    factory.transactions.replayFingerprint =
+        fingerprintFor(10, QStringLiteral("1.25"), QStringLiteral("test"));
+    factory.transactions.replayActor =
+        makeActor(QStringLiteral("someone-else")).actor();
+    DepositService service(factory, QStringLiteral("10100101"), nullptr);
+
+    const DepositResult result = service.deposit(
+        10, QStringLiteral("1.25"), QStringLiteral("test"),
+        QStringLiteral("key-attribution-replay"),
+        std::nullopt, makeActor());
+
+    check(result.status == DepositResult::Status::Completed,
+          "attribution-only replay keeps legacy idempotency behavior");
+    check(factory.log.indexOf(
+              QStringLiteral("transactions.createInitiatedWithActor")) < 0,
+          "attribution-only replay creates no new attributed transaction");
+    check(factory.log.indexOf(
+              QStringLiteral("transactions.createInitiated")) < 0,
+          "attribution-only replay creates no new transaction");
+}
+
+void testAttributionActorIsNotReadFromDepositRequestBody()
+{
+    FakeUnitOfWorkFactory factory;
+    FakeAuthorizationDecider decider;
+    DepositService service(factory, QStringLiteral("10100101"), &decider);
+    DepositController controller(service);
+
+    const HttpResponse response = controller.deposit(
+        QByteArrayLiteral("{\"accountId\":10,\"amount\":\"1.25\","
+                          "\"description\":\"test\",\"idempotencyKey\":\"key-body-actor\","
+                          "\"actor\":\"attacker\",\"actorId\":\"attacker\"}"),
+        std::nullopt,
+        makeActor());
+
+    check(response.status == QByteArrayLiteral("201 Created"),
+          "deposit with body actor fields completes");
+    check(factory.transactions.lastActor.has_value() &&
+              factory.transactions.lastActor->id == QStringLiteral("test"),
+          "deposit uses the server-resolved actor, not request body fields");
+}
+
 HttpBoundary::RequestIdentityFacts loopbackFacts()
 {
     HttpBoundary::RequestIdentityFacts facts;
@@ -1246,8 +1366,8 @@ HttpBoundary::RequestIdentityFacts loopbackFacts()
 
 void testIdentityGateOffPreservesLegacyDeposit()
 {
-    const HttpBoundary::DepositIdentityDecision decision =
-        HttpBoundary::resolveDepositIdentity(nullptr, loopbackFacts());
+    const HttpBoundary::FinancialIdentityDecision decision =
+        HttpBoundary::resolveFinancialIdentity(nullptr, loopbackFacts());
 
     check(!decision.rejected,
           "identity mode OFF does not reject the deposit");
@@ -1261,8 +1381,8 @@ void testIdentityGateRejectsNonLoopbackPeer()
     HttpBoundary::RequestIdentityFacts facts = loopbackFacts();
     facts.peerAddress = QHostAddress(QStringLiteral("192.168.1.20"));
 
-    const HttpBoundary::DepositIdentityDecision decision =
-        HttpBoundary::resolveDepositIdentity(&resolver, facts);
+    const HttpBoundary::FinancialIdentityDecision decision =
+        HttpBoundary::resolveFinancialIdentity(&resolver, facts);
 
     check(decision.rejected,
           "non-loopback peer is rejected before the unit of work");
@@ -1278,15 +1398,15 @@ void testIdentityGateRejectsPresentAuthorization()
 
     HttpBoundary::RequestIdentityFacts empty = loopbackFacts();
     empty.authorizationHeader = QByteArray();
-    const HttpBoundary::DepositIdentityDecision emptyDecision =
-        HttpBoundary::resolveDepositIdentity(&resolver, empty);
+    const HttpBoundary::FinancialIdentityDecision emptyDecision =
+        HttpBoundary::resolveFinancialIdentity(&resolver, empty);
     check(emptyDecision.rejected,
           "present-but-empty Authorization is rejected");
 
     HttpBoundary::RequestIdentityFacts value = loopbackFacts();
     value.authorizationHeader = QByteArrayLiteral("Bearer something");
-    const HttpBoundary::DepositIdentityDecision valueDecision =
-        HttpBoundary::resolveDepositIdentity(&resolver, value);
+    const HttpBoundary::FinancialIdentityDecision valueDecision =
+        HttpBoundary::resolveFinancialIdentity(&resolver, value);
     check(valueDecision.rejected,
           "present Authorization is rejected");
 }
@@ -1294,8 +1414,8 @@ void testIdentityGateRejectsPresentAuthorization()
 void testIdentityGateResolvesLoopbackTestActor()
 {
     HttpBoundary::TestActorContextResolver resolver(true);
-    const HttpBoundary::DepositIdentityDecision decision =
-        HttpBoundary::resolveDepositIdentity(&resolver, loopbackFacts());
+    const HttpBoundary::FinancialIdentityDecision decision =
+        HttpBoundary::resolveFinancialIdentity(&resolver, loopbackFacts());
 
     check(!decision.rejected,
           "loopback peer without Authorization is accepted");
@@ -1440,8 +1560,8 @@ void testVerifiedTestActorReachesAuditedDepositPath()
     DepositService service(factory, QStringLiteral("10100101"), &decider);
 
     HttpBoundary::TestActorContextResolver resolver(true);
-    const HttpBoundary::DepositIdentityDecision decision =
-        HttpBoundary::resolveDepositIdentity(&resolver, loopbackFacts());
+    const HttpBoundary::FinancialIdentityDecision decision =
+        HttpBoundary::resolveFinancialIdentity(&resolver, loopbackFacts());
 
     check(!decision.rejected && decision.actor.has_value(),
           "loopback test identity resolves before the service");
@@ -1484,8 +1604,8 @@ void testRejectedIdentityCreatesNoUnitOfWork()
     HttpBoundary::RequestIdentityFacts facts = loopbackFacts();
     facts.peerAddress = QHostAddress(QStringLiteral("192.168.1.20"));
 
-    const HttpBoundary::DepositIdentityDecision decision =
-        HttpBoundary::resolveDepositIdentity(&resolver, facts);
+    const HttpBoundary::FinancialIdentityDecision decision =
+        HttpBoundary::resolveFinancialIdentity(&resolver, facts);
 
     check(decision.rejected,
           "identity failure is rejected at the boundary");
@@ -1520,6 +1640,11 @@ int main()
     testReplayWithAbsentStoredActorIsRejected();
     testDeniedAuthorizationStopsBeforeUnitOfWork();
     testMissingAuthorizationDependencyStopsBeforeUnitOfWork();
+    testAttributionOnlyDepositWritesActorWhenAllowed();
+    testAttributionOnlyDepositPersistsActorWithoutDecider();
+    testAttributionOnlyDepositIgnoresDeniedDecider();
+    testAttributionOnlyDepositReplayPreservesStoredResult();
+    testAttributionActorIsNotReadFromDepositRequestBody();
     testIdentityGateOffPreservesLegacyDeposit();
     testIdentityGateRejectsNonLoopbackPeer();
     testIdentityGateRejectsPresentAuthorization();

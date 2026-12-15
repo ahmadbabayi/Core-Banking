@@ -11,8 +11,10 @@ ReversalController::ReversalController(ReversalService& service)
 {
 }
 
-HttpResponse ReversalController::reverse(qint64 transactionId,
-                                         const QByteArray& body)
+HttpResponse ReversalController::reverse(
+    qint64 transactionId,
+    const QByteArray& body,
+    const std::optional<AccessControl::ActorContext>& attribution)
 {
     QJsonParseError parseError;
     const QJsonDocument document =
@@ -51,7 +53,8 @@ HttpResponse ReversalController::reverse(qint64 transactionId,
         };
     }
 
-    const ReversalResult result = service.reverse(transactionId, idempotencyKey);
+    const ReversalResult result =
+        service.reverse(transactionId, idempotencyKey, attribution);
 
     if (result.status == ReversalResult::Status::Rejected) {
         return {

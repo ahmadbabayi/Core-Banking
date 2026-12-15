@@ -5,6 +5,10 @@
 #include <QString>
 #include <QtGlobal>
 
+#include "contracts/actorcontext.h"
+
+#include <optional>
+
 struct TransferResult
 {
     enum class Status {
@@ -32,7 +36,8 @@ public:
         qint64 destinationAccountId,
         const QString& amount,
         const QString& description,
-        const QString& idempotencyKey);
+        const QString& idempotencyKey,
+        const std::optional<AccessControl::ActorContext>& attribution = std::nullopt);
 
 private:
     QSqlDatabase m_database;
