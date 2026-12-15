@@ -4083,6 +4083,84 @@ ctest --test-dir /tmp/opencode/cb-offline-build-ownership --output-on-failure
 - سرور فعلی همان مسیر legacy واریز را دارد: هیچ resolver هویت واقعی و هیچ authorization decider واقعی wired نیست؛ APIهای موجود actor ذخیره‌شده، رویداد audit موفق یا ماندهٔ حساب لازم برای acceptance را expose نمی‌کنند.
 - در این closeout هیچ کد، config، دیتابیس یا API تغییر نکرد؛ فقط مستندات به‌روز شد.
 
+### 18.64 اعتبارسنج مستقل access token (JWT) + شبیه‌ساز offline صادرکننده — 2026-12-15
+
+#### محدوده
+
+- افزودن یک اعتبارسنج standalone و unwired برای Bearer JWT با `RS256` و شبیه‌ساز offline صادرکننده فقط برای تست.
+- بدون نصب/اجرای Keycloak، بدون Gateway، بدون تغییر HTTP routing، actor resolution، `DepositService`، `main.cpp` یا flow واریز.
+- بدون PostgreSQL، Migration 023، principal/binding، legacy deposit، development test actor یا PATCH Province.
+
+#### فایل‌های تغییرکرده
+
+- `src/application/contracts/iaccesstokenvalidator.h` (جدید) — قرارداد `IAccessTokenValidator`، `ValidatedAccessToken{issuer, subject}` و کدهای خطای validation.
+- `src/application/accesstokenvalidator.h/.cpp` (جدید) — پیاده‌سازی `RS256` با OpenSSL، انتخاب کلید بر اساس `kid` از map صریح PEM، clock تزریق‌پذیر و `validateAt`.
+- `tests/access_token_validator_test.cpp` (جدید؛ در `.gitignore` به‌صورت `tests/` ignored است و برای commit نیاز به force-add دارد) — تولید کلید RSA در حافظه، امضای fixture در همان process و آزمون‌های offline.
+- `CMakeLists.txt` — افزودن منابع validator، `find_package(OpenSSL REQUIRED)`، لینک `OpenSSL::Crypto` و target آفلاین `access_token_validator_test`.
+- `docs/PROJECT_CONTEXT.md` و `docs/PROJECT_HISTORY.md`.
+
+#### رفتار اعتبارسنج
+
+- فقط compact JWT سه‌بخشی با base64url سخت‌گیرانه (بدون padding/whitespace/کاراکتر نامعتبر) پذیرفته می‌شود.
+- `alg` باید دقیقاً `RS256` باشد؛ `none`، `HS256` و سایر الگوریتم‌ها `UnsupportedAlgorithm`.
+- `kid` باید رشتهٔ غیرblank و در map کلیدهای trusted موجود باشد؛ کلید ناشناخته `UnknownKey`. هیچ JWKS، `jku`، URL یا metadata از توکن خوانده یا fetch نمی‌شود.
+- امضا روی `header.payload` دقیقاً همان segmentهای دریافتی با RSA PKCS#1 v1.5 و SHA-256 بررسی می‌شود؛ امضای نامعتبر `InvalidSignature`.
+- `typ` باید `Bearer` باشد (نشانگر access token در Keycloak)؛ `typ=ID` به‌عنوان ID token رد می‌شود و `typ` غایب/دیگر `MalformedToken` است.
+- `iss` دقیقاً برابر issuer پیکربندی‌شده؛ `aud` به‌صورت string یا array شامل audience پیکربندی‌شده؛ `azp` دقیقاً برابر sign-in client؛ `sub` رشتهٔ غیرblank؛ `exp` عددی و معتبر.
+- توکن در `now >= exp` منقضی است؛ `nbf` در صورت وجود باید `now >= nbf` باشد؛ `iat` در صورت وجود نباید از `now` جلوتر باشد. `nbf`/`iat` غیرعددی `MalformedToken`.
+- خروجی موفق فقط `(iss, sub)` است. هیچ PERSON status، binding 023، ownership، نقش، scope یا مجوز واریز استنتاج نمی‌شود.
+- هیچ token، credential یا `Authorization` header لاگ نمی‌شود.
+
+#### قرارداد تست
+
+- Issuer تست: `https://issuer.test/realms/corebanking`؛ audience: `corebanking-api`؛ sign-in client: `corebanking-web`.
+- کلید trust فقط در همان process تست تولید و استفاده می‌شود؛ هیچ issuer یا کلید تولیدی در کد/پیکربندی برنامه اضافه نشده است.
+- زمان مبنا: `1700000000` ثانیهٔ UTC؛ clock تزریق‌شده و `validateAt` برای مرزهای زمانی.
+
+#### دستورها و نتایج
+
+```bash
+cmake --build /home/it4850/Projects/build-CoreBanking-Desktop-Debug -j2
+# Found OpenSSL 3.0.22؛ Configure/Generate done؛ [100%] Built target CoreBanking — exit 0
+
+cmake -S /home/it4850/Projects/CoreBanking -B /tmp/opencode/cb-offline-build-token \
+  -DCOREBANKING_OFFLINE_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+# Configure/Generate done — exit 0
+
+cmake --build /tmp/opencode/cb-offline-build-token -j2
+# [100%] Built target access_token_validator_test — exit 0
+
+ctest --test-dir /tmp/opencode/cb-offline-build-token --output-on-failure
+# 100% tests passed, 0 tests failed out of 5 — exit 0
+# deposit_orchestration_test، statement_http_500_test،
+# test_actor_context_resolver_test، account_ownership_facts_test،
+# access_token_validator_test
+
+/tmp/opencode/cb-offline-build-token/access_token_validator_test
+# ALL CHECKS PASSED — exit 0
+
+git diff --check
+# exit 0
+```
+
+#### پوشش آزمون جدید
+
+- توکن معتبر (خام و با پیشوند `Bearer `)، امضای نامعتبر (کلید دیگر با همان kid)، kid ناشناخته.
+- نادیده‌گرفتن `jku` وقتی kid trusted است و رد kid ناشناخته حتی با `jku`.
+- issuer اشتباه، audience اشتباه (string)، audience array شامل/بدون audience مورد انتظار، azp اشتباه.
+- `sub` غایب/blank، `exp` غایب/غیرعددی، توکن منقضی و مرز `now == exp`.
+- مرزهای `nbf` (`now == nbf` معتبر، `now < nbf` رد) و `iat` (`iat == now` معتبر، `iat > now` رد).
+- `nbf`/`iat` غیرعددی، `alg=none`، `alg=HS256`، `typ=ID`، `typ` غایب، توکن خالی/یک‌بخشی/دوبخشی/base64url نامعتبر.
+- استفادهٔ `validate()` از clock تزریق‌شده.
+
+#### تأییدنشده / محدودیت‌ها
+
+- این نتیجه فقط اعتبارسنجی offline است؛ سازگاری واقعی با Keycloak (شکل دقیق claimها، `typ`، `azp`، audience mapper و rotation کلید) اجرا/تأیید نشده است.
+- validator به هیچ مسیر HTTP، actor resolver، `DepositService` یا authorization decider وصل نیست؛ wiring و policy کلیدها (provisioning/rotation/revocation) کار مرحلهٔ بعد است.
+- هیچ principal، binding 023، PERSON status، ownership یا مجوز واریز ساخته/استنتاج نشده است.
+- وضعیت مرحلهٔ actor/audit واریز بدون تغییر و همچنان **Implemented; not verified through the API against the main database** است.
+- `tests/access_token_validator_test.cpp` به‌خاطر ignore بودن `tests/` در `git status` دیده نمی‌شود؛ برای commit باید به‌صورت صریح force-add شود (این مرحله staging انجام نداد).
+
 ## 19. قاعده پایانی تاریخچه
 
 History شاهد اتفاقات گذشته است. برای هر نتیجه، محیط و محدوده آزمون مشخص شود. اگر کاربر وضعیت جدیدی از تست تأیید کرد، وضعیت خلاصه باید به‌روز شود، ولی نباید جزئیات نامشخص مانند نام دیتابیس، پاسخ HTTP یا خروجی SQL حدس زده شود.

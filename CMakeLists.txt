@@ -9,6 +9,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt5 REQUIRED COMPONENTS Core Sql Network)
+find_package(OpenSSL REQUIRED)
 
 set(COREBANKING_SOURCES
     src/application/accountservice.h
@@ -66,6 +67,9 @@ set(COREBANKING_SOURCES
     src/application/reconciliationservice.h
     src/application/reconciliationservice.cpp
     src/application/contracts/operationerror.h
+    src/application/contracts/iaccesstokenvalidator.h
+    src/application/accesstokenvalidator.h
+    src/application/accesstokenvalidator.cpp
     src/application/contracts/iaccountstaterepository.h
     src/application/contracts/ibalancerepository.h
     src/application/contracts/iholdrepository.h
@@ -264,6 +268,7 @@ target_link_libraries(CoreBanking
         Qt5::Core
         Qt5::Sql
         Qt5::Network
+        OpenSSL::Crypto
 )
 
 # Opt-in, offline, fake-based tests. Disabled by default so the normal
@@ -283,6 +288,7 @@ if(COREBANKING_OFFLINE_TESTS)
             Qt5::Core
             Qt5::Sql
             Qt5::Network
+            OpenSSL::Crypto
     )
 
     add_executable(deposit_orchestration_test
@@ -312,4 +318,11 @@ if(COREBANKING_OFFLINE_TESTS)
         PRIVATE CoreBankingOfflineLib)
     add_test(NAME account_ownership_facts_test
         COMMAND account_ownership_facts_test)
+
+    add_executable(access_token_validator_test
+        tests/access_token_validator_test.cpp)
+    target_link_libraries(access_token_validator_test
+        PRIVATE CoreBankingOfflineLib)
+    add_test(NAME access_token_validator_test
+        COMMAND access_token_validator_test)
 endif()
