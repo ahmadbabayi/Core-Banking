@@ -4343,6 +4343,76 @@ git diff --check
 - حالت attribution روی هیچ سیستم در حال اجرا فعال نشده و OFF پیش‌فرض است.
 - وضعیت actor/audit واریز همچنان **Implemented; not verified through the API against the main database** است.
 
+### 18.68 گزینهٔ CMake برای فعال‌سازی attribution توسعه‌ای `test` — 2026-12-15
+
+#### محدوده
+
+- جایگزینی مقدار hardcoded `false` برای `kEnableDevelopmentTestActorAttribution` در `src/main.cpp` با گزینهٔ CMake با نام `COREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION` (پیش‌فرض `OFF`).
+- تعریف ماکرو فقط برای هدف `CoreBanking` (نه کتابخانهٔ آفلاین و نه سایر targetها).
+- بدون تغییر resolver، transaction serviceها، مجوزدهی، replay، رفتار پذیرش actor از کلاینت، fallback یا بازکردن حساب.
+- بدون commit کردن preset فعال، بدون تغییر پیش‌فرض، و بدون نصب/تماس Keycloak، gateway، API، PostgreSQL، Migration، داده/binding یا PATCH Province.
+
+#### فایل‌های تغییرکرده
+
+- `CMakeLists.txt` — افزودن `option(COREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION ... OFF)` و `target_compile_definitions(CoreBanking PRIVATE COREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION=1)` داخل `if(...)`.
+- `src/main.cpp` — جایگزینی `constexpr bool kEnableDevelopmentTestActorAttribution = false;` با `#if defined(...)` که مقدار `true`/`false` را تعیین می‌کند.
+- `docs/PROJECT_CONTEXT.md` و `docs/PROJECT_HISTORY.md` — ثبت گزینه، روش فعال/غیرفعال‌سازی و هشدار.
+
+#### رفتار
+
+- **OFF (پیش‌فرض):** ماکرو تعریف نمی‌شود؛ `kEnableDevelopmentTestActorAttribution=false`؛ resolver ساخته نمی‌شود؛ همهٔ مسیرها legacy.
+- **ON:** ماکرو فقط روی `CoreBanking` تعریف می‌شود؛ resolver موجود (`TestActorContextResolver(true)`) فعال می‌شود و عامل ثابت `corebanking-development / PERSON / test` را برای واریز/برداشت/انتقال/برگشت تازه‌ساخته‌شده، فقط با شرط loopback و نبود هدر `Authorization`، می‌دهد.
+- هیچ actor از کلاینت پذیرفته نمی‌شود، مجوزدهی/replay تغییر نمی‌کند، fallback از احراز هویت واقعی وجود ندارد، و بازکردن حساب تراکنش مالی نمی‌سازد.
+
+#### روش فعال/غیرفعال‌سازی
+
+- Qt Creator: `Projects → Build Settings → CMake` و افزودن `COREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION=ON` (خاموش: `=OFF` یا حذف). سپس rebuild.
+- خط فرمان (فعال): `cmake -DCOREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION=ON /home/it4850/Projects/build-CoreBanking-Desktop-Debug` سپس `cmake --build /home/it4850/Projects/build-CoreBanking-Desktop-Debug -j2`.
+- خط فرمان (غیرفعال): همان دستور با `=OFF` سپس rebuild.
+- **پس از تغییر گزینه rebuild لازم است.**
+- **هشدار:** build با ON فقط برای توسعهٔ محلی است؛ deploy نکنید و پشت reverse proxy/tunnel که ترافیک راه‌دور را loopback نشان می‌دهد اجرا نکنید.
+
+#### دستورها و نتایج
+
+```bash
+# OFF
+cmake --build /home/it4850/Projects/build-CoreBanking-Desktop-Debug -j2
+# [100%] Built target CoreBanking — exit 0
+grep COREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION \
+  /home/it4850/Projects/build-CoreBanking-Desktop-Debug/CMakeCache.txt
+# COREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION:BOOL=OFF
+# flags.make: ماکرو وجود ندارد (مورد انتظار)
+
+# ON
+cmake -DCOREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION=ON \
+  /home/it4850/Projects/build-CoreBanking-Desktop-Debug
+cmake --build /home/it4850/Projects/build-CoreBanking-Desktop-Debug -j2
+# [100%] Built target CoreBanking — exit 0
+grep COREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION \
+  /home/it4850/Projects/build-CoreBanking-Desktop-Debug/CMakeCache.txt
+# COREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION:BOOL=ON
+# flags.make: COREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION=1
+# فقط CMakeFiles/CoreBanking.dir/flags.make (scope درست)
+
+# آزمون آفلاین
+ctest --test-dir /tmp/opencode/cb-offline-build-token --output-on-failure
+# 100% tests passed, 0 tests failed out of 8 — exit 0
+
+git diff --check
+# exit 0
+```
+
+#### وضعیت build محلی
+
+- build مجاز `/home/it4850/Projects/build-CoreBanking-Desktop-Debug` در پایان **ON** باقی گذاشته شد (build توسعهٔ محلی تأییدشده).
+- build آفلاین `/tmp/opencode/cb-offline-build-token` همچنان **OFF** (پیش‌فرض) است.
+- برای بازگرداندن build محلی به OFF: `cmake -DCOREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION=OFF /home/it4850/Projects/build-CoreBanking-Desktop-Debug && cmake --build /home/it4850/Projects/build-CoreBanking-Desktop-Debug -j2`.
+
+#### تأییدنشده / محدودیت‌ها
+
+- هیچ درخواست HTTP، اتصال PostgreSQL، Keycloak، Migration یا ساخت داده انجام نشد؛ رفتار runtime و ذخیرهٔ واقعی ستون‌های عامل تأییدنشده‌اند.
+- وضعیت actor/audit واریز همچنان **Implemented; not verified through the API against the main database** است.
+
 ## 19. قاعده پایانی تاریخچه
 
 History شاهد اتفاقات گذشته است. برای هر نتیجه، محیط و محدوده آزمون مشخص شود. اگر کاربر وضعیت جدیدی از تست تأیید کرد، وضعیت خلاصه باید به‌روز شود، ولی نباید جزئیات نامشخص مانند نام دیتابیس، پاسخ HTTP یا خروجی SQL حدس زده شود.

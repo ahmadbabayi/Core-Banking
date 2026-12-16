@@ -233,7 +233,15 @@ int main(int argc, char *argv[])
     // transactions. It is attribution only: it does not authenticate or
     // authorize the request and never bypasses an existing authorization rule.
     // Never enable it for proxied or shared traffic.
+    //
+    // Enabled only by the default-OFF CMake option
+    // COREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION, which defines the
+    // macro below for the CoreBanking executable alone.
+#if defined(COREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION)
+    constexpr bool kEnableDevelopmentTestActorAttribution = true;
+#else
     constexpr bool kEnableDevelopmentTestActorAttribution = false;
+#endif
 
     std::unique_ptr<HttpBoundary::TestActorContextResolver>
         developmentActorResolver;

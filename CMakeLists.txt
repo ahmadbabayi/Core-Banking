@@ -258,6 +258,15 @@ set(COREBANKING_SOURCES
     src/web/trialbalancecontroller.cpp
 )
 
+# Development-only transaction attribution. Default OFF so the normal build
+# never wires the fixed development test actor. Enable it only through a local
+# build configuration (Qt Creator CMake configuration or -D on the command
+# line); never commit an enabled preset. The compile definition is scoped to
+# the CoreBanking executable only.
+option(COREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION
+    "Wire the development-only test actor attribution resolver (local development only)"
+    OFF)
+
 add_executable(CoreBanking
     src/main.cpp
     ${COREBANKING_SOURCES}
@@ -270,6 +279,11 @@ target_link_libraries(CoreBanking
         Qt5::Network
         OpenSSL::Crypto
 )
+
+if(COREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION)
+    target_compile_definitions(CoreBanking
+        PRIVATE COREBANKING_ENABLE_DEVELOPMENT_TEST_ACTOR_ATTRIBUTION=1)
+endif()
 
 # Opt-in, offline, fake-based tests. Disabled by default so the normal
 # application build and its targets are unchanged. Configure a separate build
