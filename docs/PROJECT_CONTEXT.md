@@ -133,6 +133,27 @@
 - Transaction Query، Account Statement، Journal Inquiry، General Ledger Inquiry و Trial Balance قابلیت‌های **متمایز** هستند و نباید با یکدیگر یا با Deposit/Transfer جمع شوند.
 - در صورت اختلاف بین نقشه‌راه و وضعیت مخزن، گزارش شواهد مخزن مرجع است و اختلاف باید صریح ثبت شود.
 
+### Card and Interbank Transfer Stages
+
+The staged prompts for the card and interbank transfer roadmap are in `docs/Stages/`:
+
+- [Stage 01 — Card lifecycle domain](Stages/stage-01.md)
+- [Stage 02 — Card persistence](Stages/stage-02.md)
+- [Stage 03 — Same-bank card-to-card](Stages/stage-03.md)
+- [Stage 04 — Design one interbank rail](Stages/stage-04.md)
+- [Stage 05 — Interbank schema artifacts](Stages/stage-05.md)
+- [Stage 06 — First simulator direction](Stages/stage-06.md)
+- [Stage 07 — Isolated PostgreSQL verification](Stages/stage-07.md)
+- [Stage 08 — Second simulator direction and reconciliation](Stages/stage-08.md)
+- [Stage 09 — Real-rail pilot readiness](Stages/stage-09.md)
+
+Workflow and boundaries:
+
+- These stage files are the source of the English OpenCode prompts for this roadmap. Use only the prompt in the selected stage file, and execute only that stage when the user explicitly requests it.
+- After each stage, OpenCode stops and returns a review report covering changed files, checks run, results, and unresolved blockers. Do not start the next stage automatically.
+- The user reviews the report before moving on. Only the user stages, commits, or pushes changes. A report-only stage with no file changes does not require an empty commit.
+- Same-bank card-to-card is a separate workstream from interbank transfers. These files describe planned work, not completed features or approval to run migrations, make financial writes, or launch a pilot. Database verification requires explicit approval for an isolated database and disposable fixtures.
+
 ### ماتریس تطبیق نقشه‌راه و وضعیت مخزن — 2026-11-16
 
 این جدول از روی کد جاری، `database/CURRENT_SCHEMA.sql`، `src/web/httprouter.cpp` و شواهد ثبت‌شده در `PROJECT_HISTORY.md` تکمیل شده است. گستره فاز از تکمیل یک API زیرمجموعه نتیجه گرفته نشده است.
