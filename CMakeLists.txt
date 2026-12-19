@@ -67,6 +67,7 @@ set(COREBANKING_SOURCES
     src/application/reconciliationservice.h
     src/application/reconciliationservice.cpp
     src/application/contracts/operationerror.h
+    src/application/contracts/icardrepository.h
     src/application/contracts/iaccesstokenvalidator.h
     src/application/accesstokenvalidator.h
     src/application/accesstokenvalidator.cpp
@@ -84,6 +85,8 @@ set(COREBANKING_SOURCES
     src/application/contracts/ioverdraftpolicyunitofwork.h
     src/application/holdservice.h
     src/application/holdservice.cpp
+    src/application/cardservice.h
+    src/application/cardservice.cpp
     src/application/overdraftpolicyservice.h
     src/application/overdraftpolicyservice.cpp
 
@@ -126,6 +129,8 @@ set(COREBANKING_SOURCES
     src/infrastructure/repository/accountbalancerepository.cpp
     src/infrastructure/repository/accountstaterepository.h
     src/infrastructure/repository/accountstaterepository.cpp
+    src/infrastructure/repository/cardrepository.h
+    src/infrastructure/repository/cardrepository.cpp
     src/infrastructure/repository/accountownershipfactsrepository.h
     src/infrastructure/repository/accountownershipfactsrepository.cpp
     src/infrastructure/repository/balancerepository.h
@@ -369,4 +374,11 @@ if(COREBANKING_OFFLINE_TESTS)
         PRIVATE CoreBankingOfflineLib)
     add_test(NAME card_lifecycle_test
         COMMAND card_lifecycle_test)
+
+    add_executable(card_persistence_test
+        tests/card_persistence_test.cpp)
+    target_link_libraries(card_persistence_test
+        PRIVATE CoreBankingOfflineLib)
+    add_test(NAME card_persistence_test
+        COMMAND card_persistence_test)
 endif()

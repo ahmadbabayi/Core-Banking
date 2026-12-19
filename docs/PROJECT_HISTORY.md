@@ -4505,6 +4505,69 @@ git diff --check
 - وجودِ حساب در دیتابیس بررسی نشد؛ فقط positivity شناسه اعمال شد.
 - رفتار چرخه عمر، چند کارت برای یک حساب، و وضعیت actor/audit واریز (**Implemented; not verified through the API against the main database**) بدون تغییر است.
 
+### 18.71 Stage 02 — ذخیره‌سازی کارت (`bank_card`)؛ migration فقط‌بازبینی + repository + تست آفلاین — 2026-12-19
+
+#### محدوده و مبنا
+
+- فقط Stage 02 روی commit بازبینی‌شدهٔ Stage 01 (`f4b7b7c`). در ابتدا `HEAD` همان `f4b7b7c`، working tree تمیز، و `tests/card_lifecycle_test.cpp` tracked بود.
+- بدون اتصال دیتابیس، بدون اعمال migration، بدون staging/commit/push، بدون Stage 03، بدون HTTP endpoint، بدون درج مالی، بدون seed.
+- کار قبلی Stage 01 (`src/domain/card.h`/`card.cpp`، `tests/card_lifecycle_test.cpp`، wired در CMake) دست‌نخورده حفظ شد.
+
+#### شناسهٔ lookup تأییدشده (تصویب صریح کاربر)
+
+- `bank_card.card_lookup_id` از نوع `uuid NOT NULL`؛ یکتا در همهٔ ردیف‌ها از جمله کارت‌های `CANCELLED`؛ تغییرناپذیر و هرگز بازتخصیص نمی‌شود؛ `account_id` یکتا نمی‌شود.
+- تولید برای issuance آینده: UUID v4 تصادفی سمت سرور با کتابخانهٔ موجود؛ مستقل از PAN، شناسهٔ حساب، شناسهٔ مشتری و ورودی درخواست. در این مرحله issuance پیاده‌سازی نشد، default دیتابیس اضافه نشد، و کارتی seed نشد؛ تست آفلاین از UUIDهای ثابت مصنوعی استفاده می‌کند.
+- معنا: یک شناسهٔ lookup متعلق به CoreBanking است؛ نه PAN، نه شناسهٔ ریل خارجی، نه اعتبارنامه و نه دلیل مجوز. حساب متصل، سمت سرور از ردیف ذخیره‌شده resolve می‌شود.
+
+#### Migration (فقط بازبینی) — `database/schema/024_bank_card.sql`
+
+- جدول `public.bank_card`: `id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY`؛ `card_lookup_id uuid NOT NULL`؛ `account_id bigint NOT NULL`؛ `status text NOT NULL DEFAULT 'ACTIVE'`؛ `created_at timestamptz NOT NULL DEFAULT clock_timestamp()`؛ `updated_at timestamptz NOT NULL DEFAULT clock_timestamp()`.
+- قیود: `uq_bank_card_lookup_id UNIQUE (card_lookup_id)`؛ `fk_bank_card_account FOREIGN KEY (account_id) REFERENCES public.account (id) ON DELETE RESTRICT` (غیرnullable → یک حساب؛ و چون `account_id` یکتا نیست چند کارت برای یک حساب مجاز است)؛ `ck_bank_card_status CHECK (status IN ('ACTIVE','BLOCKED','CANCELLED'))`.
+- `CREATE INDEX ix_bank_card_account (account_id)` برای lookup رو‌به‌جلو؛ index یکتای lookup از خود قید `UNIQUE` می‌آید و تکرار نشد.
+- Trigger `trg_bank_card_guard` (BEFORE INSERT OR UPDATE OR DELETE): INSERT فقط `ACTIVE`؛ `id`/`card_lookup_id`/`account_id`/`created_at` تغییرناپذیر؛ `CANCELLED` پایانی (هر UPDATE خارج‌شونده رد می‌شود)؛ **`DELETE` ردیفی رد می‌شود** تا رکورد `CANCELLED` شناسهٔ lookup خود را نگه دارد و `card_lookup_id` با حذف+درج مجدد بازتخصیص نشود؛ فقط ماتریس Stage 01 (`ACTIVE↔BLOCKED`، `ACTIVE→CANCELLED`، `BLOCKED→CANCELLED`) مجاز. `REVOKE ALL ON TABLE public.bank_card FROM PUBLIC`.
+- گارد ردیفی `DELETE` حذف فیزیکی و بازتخصیص شناسه را در سطح ردیف می‌بندد، اما `TRUNCATE` و DDL ممتاز (`DROP`/`ALTER`/`TRUNCATE`) را پوشش نمی‌دهد چون triggerهای ردیفی را دور می‌زنند؛ بنابراین نقش runtime نباید مالک جدول باشد و نباید مجوز `TRUNCATE`/`DDL` داشته باشد. این migration هیچ نقش/`GRANT` موجودی را تغییر نمی‌دهد و هیچ endpoint حذف یا مسیر cleanup اضافه نمی‌کند؛ سخت‌سازی نقش/مجوز یک گام عملیاتی جداگانه است.
+
+#### قرارداد و هدفون‌سازی (repository/service)
+
+- `src/application/contracts/icardrepository.h` — `ICardRepository` با `findByLookupId(const QUuid&)` و `applyStatusTransition(cardId, expected, next)`، به‌همراه نتیجه‌های `CardLookupResult` (Found/NotFound/Failed + `cardId`/`accountId`/`cardStatus`) و `CardStatusUpdateResult` (Updated/Conflict/NotFound/Failed) هم‌سبک `operationerror.h` و Result structهای contracts.
+- `src/infrastructure/repository/cardrepository.h/.cpp` — پیاده‌سازی QPSQL: `findByLookupId` با `WHERE card_lookup_id = CAST(:lookup_id AS uuid)` (bind به‌صورت `QUuid::WithoutBraces`)؛ `applyStatusTransition` با `UPDATE bank_card SET status=:next_status, updated_at=clock_timestamp() WHERE id=:id AND status=:expected_status`؛ فقط `numRowsAffected == 0` وارد probe (`SELECT 1 ... WHERE id=:id`) می‌شود: `NotFound` (ردیف نیست) در برابر `Conflict` (UPDATE هیچ ردیفی را مطابقت نداد و probe کارت را یافت؛ probe وضعیت جاری را نمی‌خواند)؛ شمارش منفی/نامعلوم ⇒ `Failed` با پیام عمومی (نه Conflict/NotFound). mapping وضعیت به‌صورت `static CardRepository::statusToDatabase`/`statusFromDatabase` برای پوشش آفلاین exposed شد.
+- `src/application/cardservice.h/.cpp` — `CardService` (بدون HTTP): `resolveAccount` (lookup؛ اتصال نامعتبر/غیرمثبت fail-closed → NotFound) و `changeStatus` (ابتدا lookup، سپس گیت دامنه با `Card::canTransitionTo`؛ اقدام تکراری/`CANCELLED`/اتصال نامعتبر → `NotAllowed` بدون تماس با persistence؛ سپس UPDATE شرطی با وضعیت خوانده‌شده به‌عنوان expected). `Conflict` گزارش می‌شود و وضعیت مشاهده‌شده به‌اشتباه `CANCELLED` اعلام نمی‌شود.
+- `CMakeLists.txt` — `src/application/contracts/icardrepository.h`، `src/application/cardservice.h/.cpp`، `src/infrastructure/repository/cardrepository.h/.cpp` به `COREBANKING_SOURCES` و target آفلاین `card_persistence_test` اضافه شدند.
+
+#### قرارداد هم‌زمانی (اشتراک Stage 03)
+
+- UPDATE شرطی `WHERE id = :id AND status = :expected_status` فقط وضعیتِ جاریِ انتظاری را بررسی می‌کند و هر گذارِ میانی را تشخیص نمی‌دهد (کارت می‌تواند پیش از لحظهٔ نوشتن به همان وضعیت بازگردد). ۰ ردیف به‌معنی «وضعیتِ جاری دیگر expected نیست» است و باید re-read/re-evaluate شود، نه تکرار کورکورانهٔ همان نوشتن. گاردِ پایانی‌بودن `CANCELLED` (گیت دامنه + trigger) مستقل از این محدودیت برقرار می‌ماند.
+- تفکیک ۰ ردیف: probe فقط وقتی اجرا می‌شود که `numRowsAffected` دقیقاً ۰ باشد. `CardRepository::applyStatusTransition` یک probe با `SELECT 1 FROM bank_card WHERE id = :id` اجرا می‌کند؛ وجود ردیف ⇒ `Conflict` (UPDATE شرطی هیچ ردیفی را مطابقت نداد و probe کارت را یافت؛ probe وضعیت جاری را نمی‌خواند و صرفاً وجود را تأیید می‌کند) و نبود ردیف ⇒ `NotFound`. شمارش منفی/نامعلوم ⇒ `Failed` با پیام عمومی (نه Conflict/NotFound)؛ شمارش نامعلوم ثابت نمی‌کند نوشتن انجام شده یا نه و retry خودکار انجام نمی‌شود.
+- `CardService` در `Conflict` هیچ retry نمی‌کند؛ `card_persistence_test` تعداد فراخوانی `applyStatusTransition` را در حالت تعارض برابر ۱ نگه می‌دارد.
+- انتقال کارت‌به‌کارت باید هر دو ردیف کارت را با ترتیب قطعی (مثلاً `id` صعودی) در همان تراکنشی که ثبت را انجام می‌دهد قفل کند تا صلاحیت از ثبت جدا نشود.
+- Trigger به‌عنوان defense in depth، هر UPDATE غیرمجاز یا خارج‌شونده از `CANCELLED` را رد می‌کند.
+
+#### دستورها و نتایج
+
+```bash
+cmake --build /home/it4850/Projects/build-CoreBanking-Desktop-Debug -j2
+# Configuring/Generating done; cardservice.cpp و cardrepository.cpp کامپایل و CoreBanking لینک شد — exit 0
+
+cmake --build /tmp/opencode/cb-offline-build-stage01 -j2
+# card_persistence_test ساخته شد (به‌همراه بقیهٔ targetها) — exit 0
+
+ctest --test-dir /tmp/opencode/cb-offline-build-stage01 --output-on-failure
+# 100% tests passed, 0 tests failed out of 10 — exit 0
+
+/tmp/opencode/cb-offline-build-stage01/card_persistence_test
+# All card persistence tests passed — exit 0 (۲۸ بررسی)
+
+git diff --check
+# exit 0
+```
+
+#### تأییدنشده / محدودیت‌ها
+
+- هیچ اتصال دیتابیس برقرار نشد و Migration 024 اعمال نشد؛ بنابراین FK، CHECK، trigger، قفل سطر، `numRowsAffected` واقعی QPSQL و رفتار شمارش منفی/نامعلوم PostgreSQL تأییدنشده‌اند (کانال تأیید Stage 07 با دیتابیس ایزوله و تأیید صریح کاربر). به‌طور خاص **رد حذف ردیفی (`DELETE`)** و **یکتایی `card_lookup_id` برای کارت‌های `CANCELLED`** و همچنین اینکه نقش runtime مجوز `TRUNCATE`/`DDL` ندارد، تأییدنشده‌اند. تست آفلاین fake-محور، شمارش ردیف و probe وجودیِ QPSQL را تأیید نمی‌کند و فقط معنای نتیجه‌ها را نزد `CardService` بررسی می‌کند.
+- `database/CURRENT_SCHEMA.sql` تغییر نکرد؛ جدول `bank_card` در snapshot نیست (snapshot مستقل و پس از apply به‌روزرسانی می‌شود).
+- `tests/card_persistence_test.cpp` زیر `tests/` است که در `.gitignore` قرار دارد؛ برای commit باید با `git add -f` افزوده شود (هم‌سبک `tests/card_lifecycle_test.cpp`).
+- بدون HTTP endpoint، بدون issuance، بدون درج مالی، بدون seed، بدون تغییر مجوزدهی یا مسیر واریز؛ وضعیت actor/audit واریز بدون تغییر و همچنان **Implemented; not verified through the API against the main database** است.
+
 ## 19. قاعده پایانی تاریخچه
 
 History شاهد اتفاقات گذشته است. برای هر نتیجه، محیط و محدوده آزمون مشخص شود. اگر کاربر وضعیت جدیدی از تست تأیید کرد، وضعیت خلاصه باید به‌روز شود، ولی نباید جزئیات نامشخص مانند نام دیتابیس، پاسخ HTTP یا خروجی SQL حدس زده شود.
