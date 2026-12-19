@@ -89,6 +89,8 @@ set(COREBANKING_SOURCES
 
     src/domain/account.cpp
     src/domain/account.h
+    src/domain/card.cpp
+    src/domain/card.h
     src/domain/accountbalance.h
     src/domain/accountbalance.cpp
     src/domain/branch.h
@@ -360,4 +362,11 @@ if(COREBANKING_OFFLINE_TESTS)
         PRIVATE CoreBankingOfflineLib)
     add_test(NAME reversal_withdrawal_orchestration_test
         COMMAND reversal_withdrawal_orchestration_test)
+
+    add_executable(card_lifecycle_test
+        tests/card_lifecycle_test.cpp)
+    target_link_libraries(card_lifecycle_test
+        PRIVATE CoreBankingOfflineLib)
+    add_test(NAME card_lifecycle_test
+        COMMAND card_lifecycle_test)
 endif()
